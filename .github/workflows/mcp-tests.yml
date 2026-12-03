@@ -1,0 +1,38 @@
+name: MCP functional tests
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [feature/mcp-release-hardening]
+
+permissions:
+  contents: read
+
+jobs:
+  mcp:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: taskit_test
+          POSTGRES_USER: taskit
+          POSTGRES_PASSWORD: secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U taskit -d taskit_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, pgsql
+      - run: composer install --no-interaction --prefer-dist --no-scripts
+      - run: cp .env.example .env
+      - run: php artisan key:generate
+      - run: php artisan test --filter=McpIntegrationTest
