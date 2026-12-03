@@ -68,4 +68,20 @@ class McpIntegrationTest extends TestCase
         $data = json_decode($response->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
         $this->assertSame([$project->id], array_column($data['items'], 'id'));
     }
+    public function test_protocol_negotiation_and_transport_validation(): void
+    {
+        [$company, $user] = $this->fixture('MCPD');
+        $key = ApiKey::generate($company, 'MCP', $user, ['tasks.read'])['plain_text_key'];
+        $this->withToken($key);
+        foreach (['2025-03-26', '2025-06-18'] as $version) {
+            $this->postJson('/api/v1/mcp', $this->rpc('initialize', ['protocolVersion' => $version]))
+                ->assertOk()->assertJsonPath('result.protocolVersion', $version);
+        }
+        $this->postJson('/api/v1/mcp', $this->rpc('initialize', ['protocolVersion' => 'unknown']))
+            ->assertOk()->assertJsonPath('result.protocolVersion', '2025-06-18');
+        $this->postJson('/api/v1/mcp', $this->rpc('ping'), ['MCP-Protocol-Version' => 'unknown'])->assertStatus(400);
+        $this->postJson('/api/v1/mcp', $this->rpc('ping'), ['Origin' => 'https://untrusted.example'])->assertForbidden();
+        $this->postJson('/api/v1/mcp', ['jsonrpc' => '2.0', 'id' => [], 'method' => 'ping'])->assertJsonPath('error.code', -32600);
+        $this->postJson('/api/v1/mcp', ['jsonrpc' => '2.0', 'method' => 'notifications/initialized'])->assertStatus(202);
+    }
 }
