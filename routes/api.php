@@ -347,3 +347,7 @@ Route::middleware(['web', 'auth', 'subscription.access', 'api.rate.limit:api,60,
     Route::delete('notifications/{notification}', [NotificationController::class, 'destroy']);
     Route::post('notifications', [NotificationController::class, 'store']); // For testing
 });
+
+// Experimental read-only MCP endpoint; scoped API keys only.
+Route::post('v1/mcp', \App\Http\Controllers\Api\V1\McpController::class)
+    ->middleware(['api.rate.limit:api,60,1', 'platform.auth']);
