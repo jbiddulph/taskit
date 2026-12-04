@@ -38,4 +38,5 @@ jobs:
       - run: composer audit --locked
       - run: cp .env.example .env
       - run: php artisan key:generate
+      - run: php artisan test --filter=McpOAuthMigrationTest
       - run: php artisan test --filter=McpIntegrationTest
