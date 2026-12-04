@@ -33,6 +33,9 @@ jobs:
           php-version: '8.4'
           extensions: pdo_pgsql, pgsql
       - run: composer install --no-interaction --prefer-dist --no-scripts
+      - run: composer validate --no-check-publish
+      - run: composer show laravel/passport
+      - run: composer audit --locked
       - run: cp .env.example .env
       - run: php artisan key:generate
       - run: php artisan test --filter=McpIntegrationTest
