@@ -24,6 +24,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Passport 13 migrations are not automatically loaded.
+        $this->loadMigrationsFrom(base_path('vendor/laravel/passport/database/migrations'));
+
         Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);
 
         Todo::observe(TodoObserver::class);
