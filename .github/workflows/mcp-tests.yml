@@ -39,4 +39,5 @@ jobs:
       - run: cp .env.example .env
       - run: php artisan key:generate
       - run: php artisan test --filter=McpOAuthMigrationTest
+      - run: php artisan test --filter=McpOAuthGuardTest
       - run: php artisan test --filter=McpIntegrationTest
