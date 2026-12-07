@@ -36,6 +36,10 @@ return [
     */
 
     'guards' => [
+        'mcp_oauth' => [
+            'driver' => 'passport',
+            'provider' => 'oauth_users',
+        ],
         'web' => [
             'driver' => 'session',
             'provider' => 'users',
@@ -60,6 +64,10 @@ return [
     */
 
     'providers' => [
+        'oauth_users' => [
+            'driver' => 'eloquent',
+            'model' => App\Models\OAuthUser::class,
+        ],
         'users' => [
             'driver' => 'eloquent',
             'model' => env('AUTH_MODEL', App\Models\User::class),
