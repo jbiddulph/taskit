@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Laravel\Passport\Client;
 use Laravel\Passport\Contracts\AuthorizationViewResponse;
 use Laravel\Passport\Http\Controllers\AccessTokenController;
@@ -67,15 +68,20 @@ class McpOAuthController
         AuthorizationViewResponse $view
     ) {
         abort_unless(self::canConnect($request->user()), 403);
-        abort_unless(
-            $request->query('client_id') === (string) config('mcp.client_id')
-                && $request->query('response_type') === 'code'
-                && $request->query('code_challenge_method') === 'S256'
-                && is_string($request->query('code_challenge'))
-                && preg_match('/^[A-Za-z0-9_-]{43}$/D', $request->query('code_challenge'))
-                && in_array($request->query('resource'), [null, self::url('/api/v1/mcp')], true),
-            400
-        );
+        $challenge = $request->query('code_challenge');
+        $checks = [
+            'client_id' => $request->query('client_id') === (string) config('mcp.client_id'),
+            'response_type' => $request->query('response_type') === 'code',
+            'code_challenge_method' => $request->query('code_challenge_method') === 'S256',
+            'code_challenge' => is_string($challenge) && preg_match('/^[A-Za-z0-9_-]{43}$/D', $challenge) === 1,
+            'resource' => in_array($request->query('resource'), [null, self::url('/api/v1/mcp')], true),
+        ];
+
+        $failedChecks = array_keys($checks, false, true);
+        if ($failedChecks !== []) {
+            Log::warning('MCP OAuth authorization request rejected', ['failed_checks' => $failedChecks]);
+            abort(400);
+        }
 
         $scopes = $request->string('scope')->explode(' ')->filter()->all();
         abort_if(array_diff($scopes, Passport::scopeIds()), 400, 'Select supported MCP scopes.');
