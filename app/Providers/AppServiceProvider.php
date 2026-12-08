@@ -34,6 +34,8 @@ class AppServiceProvider extends ServiceProvider
             'tasks.read' => 'Read tasks',
             'projects.read' => 'Read projects',
             'tasks.write' => 'Create and update tasks',
+            'tasks.delete' => 'Delete tasks',
+            'projects.write' => 'Create and update projects',
         ]);
         Passport::setDefaultScope(['tasks.read', 'projects.read']);
         Passport::tokensExpireIn(now()->addMinutes(30));

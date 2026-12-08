@@ -2,7 +2,10 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Http\Controllers\Api\ProjectController as CompanyProjectController;
+use App\Models\Company;
 use App\Models\Project;
+use App\Models\User;
 use App\Models\Todo;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -12,6 +15,8 @@ use Illuminate\Support\Facades\Validator;
 
 class McpController
 {
+    private const PROJECT_FIELDS = ['id', 'name', 'description', 'color'];
+
     private const TASK_FIELDS = ['id', 'title', 'status', 'priority', 'due_date', 'project_id'];
 
     public function __invoke(Request $request)
@@ -76,10 +81,16 @@ class McpController
         }
 
         $companyId = (int) $request->attributes->get('platform_company_id');
-        if (in_array($name, ['create_task', 'update_task'], true)) {
+        if (in_array($name, ['create_task', 'update_task', 'delete_task'], true)) {
             $data = $this->writeTask($request, $name, $args, $companyId);
 
             return $reply($this->toolResult($data ?? 'The task or project is unavailable.', $data === null));
+        }
+
+        if (in_array($name, ['create_project', 'update_project'], true)) {
+            $data = $this->writeProject($request, $name, $args, $companyId);
+
+            return $reply($this->toolResult($data ?? 'The project is unavailable or the company project limit was reached.', $data === null));
         }
 
         $query = $this->projects($companyId);
@@ -134,11 +145,51 @@ class McpController
             $input = Request::create('/', 'POST', Arr::except($args, ['task_id']) + ['source' => 'mcp']);
             $input->attributes->add($request->attributes->all());
             $controller = app(TaskController::class);
+            if ($name === 'delete_task') {
+                $taskId = (int) $args['task_id'];
+
+                return $controller->destroy($input, $taskId)->isSuccessful()
+                    ? ['id' => $taskId, 'deleted' => true]
+                    : null;
+            }
+
             $response = $name === 'create_task'
                 ? $controller->store($input)
                 : $controller->update($input, (int) $args['task_id']);
 
             return $response->isSuccessful() ? Arr::only($response->getData(true)['data'], self::TASK_FIELDS) : null;
+        });
+    }
+
+    private function writeProject(Request $request, string $name, array $args, int $companyId): ?array
+    {
+        return DB::transaction(function () use ($request, $name, $args, $companyId) {
+            $user = $request->attributes->get('platform_user');
+            if (! $user instanceof User || (int) $user->company_id !== $companyId) {
+                return null;
+            }
+
+            $input = Request::create('/', 'POST', Arr::except($args, ['project_id']));
+            $input->setUserResolver(fn () => $user);
+            $controller = app(CompanyProjectController::class);
+
+            if ($name === 'create_project') {
+                $company = Company::query()->lockForUpdate()->find($companyId);
+                if (! $company?->canCreateNewProjects()) {
+                    return null;
+                }
+
+                $response = $controller->store($input);
+            } else {
+                $project = $this->projects($companyId)->lockForUpdate()->find($args['project_id']);
+                if (! $project || $input->all() === []) {
+                    return null;
+                }
+
+                $response = $controller->update($input, $project);
+            }
+
+            return $response->isSuccessful() ? Arr::only($response->getData(true)['data'], self::PROJECT_FIELDS) : null;
         });
     }
 
@@ -171,6 +222,57 @@ class McpController
             $tools['update_task'] = $this->tool('update_task', 'Change the title or status of a visible company task.', [
                 'task_id' => $id, 'title' => $title, 'status' => $status,
             ], ['task_id' => 'required|integer|min:1', 'title' => 'required_without:status|string|max:255', 'status' => $statusRule], ['task_id']);
+        }
+
+        if (in_array('tasks.delete', $scopes, true)) {
+            $tools['delete_task'] = $this->tool('delete_task', 'Delete a visible company task after the user confirms.', [
+                'task_id' => $id,
+            ], ['task_id' => 'required|integer|min:1'], ['task_id']);
+        }
+        if (in_array('projects.write', $scopes, true)) {
+            $projectFields = [
+                'name' => $title,
+                'description' => ['type' => ['string', 'null']],
+                'color' => ['type' => 'string', 'pattern' => '^#[0-9A-Fa-f]{6}
+    }
+
+    private function tool(string $name, string $description, array $properties, array $rules, array $required = []): array
+    {
+        $readOnly = str_starts_with($name, 'list_');
+
+        return [
+            'definition' => [
+                'name' => $name, 'description' => $description,
+                'inputSchema' => [
+                    'type' => 'object', 'properties' => $properties, 'required' => $required, 'additionalProperties' => false,
+                ],
+                'annotations' => ['readOnlyHint' => $readOnly, 'destructiveHint' => $name === 'delete_task', 'openWorldHint' => false],
+            ],
+            'rules' => $rules,
+        ];
+    }
+
+    private function toolResult(array|string $data, bool $isError = false): array
+    {
+        return [
+            'content' => [['type' => 'text', 'text' => is_array($data) ? json_encode($data, JSON_THROW_ON_ERROR) : $data]],
+            'isError' => $isError,
+        ];
+    }
+}
+],
+            ];
+            $projectRules = [
+                'description' => 'nullable|string',
+                'color' => 'sometimes|string|regex:/^#[0-9A-F]{6}$/i',
+            ];
+
+            $tools['create_project'] = $this->tool('create_project', 'Create a project in the connected company.', $projectFields, [
+                'name' => 'required|string|max:255',
+            ] + $projectRules, ['name']);
+            $tools['update_project'] = $this->tool('update_project', 'Change the name, description, or color of a visible company project.', ['project_id' => $id] + $projectFields, [
+                'project_id' => 'required|integer|min:1', 'name' => 'sometimes|required|string|max:255',
+            ] + $projectRules, ['project_id']);
         }
 
         return $tools;
