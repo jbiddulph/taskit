@@ -14,6 +14,13 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 
+Route::middleware('auth')->group(function () {
+    Route::get('settings/platform/muse', [\App\Http\Controllers\Api\V1\McpOAuthController::class, 'settings'])
+        ->name('platform.muse.settings');
+    Route::delete('settings/platform/muse', [\App\Http\Controllers\Api\V1\McpOAuthController::class, 'disconnect'])
+        ->middleware('throttle:10,1')->name('platform.muse.disconnect');
+});
+
 Route::middleware(['auth', 'subscription.access'])->group(function () {
     Route::redirect('settings', '/settings/profile');
 

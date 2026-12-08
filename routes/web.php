@@ -226,3 +226,22 @@ Route::get('/debug-env', function () {
         'cloudflare_api_length' => strlen(env('CLOUDFLARE_API'))
     ]);
 });
+
+Route::get('/.well-known/oauth-protected-resource/api/v1/mcp', [\App\Http\Controllers\Api\V1\McpOAuthController::class, 'resourceMetadata']);
+Route::get('/.well-known/oauth-authorization-server', [\App\Http\Controllers\Api\V1\McpOAuthController::class, 'serverMetadata']);
+
+Route::prefix('oauth')->name('passport.')->group(function () {
+    Route::post('token', [\App\Http\Controllers\Api\V1\McpOAuthController::class, 'token'])
+        ->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class)
+        ->middleware('throttle:60,1')
+        ->name('token');
+
+    Route::middleware(['auth', 'subscription.access', 'throttle:30,1'])->group(function () {
+        Route::get('authorize', [\App\Http\Controllers\Api\V1\McpOAuthController::class, 'authorize'])
+            ->name('authorizations.authorize');
+        Route::post('authorize', [\App\Http\Controllers\Api\V1\McpOAuthController::class, 'approve'])
+            ->name('authorizations.approve');
+        Route::delete('authorize', [\Laravel\Passport\Http\Controllers\DenyAuthorizationController::class, 'deny'])
+            ->name('authorizations.deny');
+    });
+});

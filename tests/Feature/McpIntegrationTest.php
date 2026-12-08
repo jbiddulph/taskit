@@ -8,6 +8,8 @@ use App\Models\Project;
 use App\Models\Todo;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Auth;
+use Laravel\Passport\ClientRepository;
 use Tests\TestCase;
 
 class McpIntegrationTest extends TestCase
@@ -68,6 +70,7 @@ class McpIntegrationTest extends TestCase
         $data = json_decode($response->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
         $this->assertSame([$project->id], array_column($data['items'], 'id'));
     }
+
     public function test_protocol_negotiation_and_transport_validation(): void
     {
         [$company, $user] = $this->fixture('MCPD');
@@ -83,5 +86,88 @@ class McpIntegrationTest extends TestCase
         $this->postJson('/api/v1/mcp', $this->rpc('ping'), ['Origin' => 'https://untrusted.example'])->assertForbidden();
         $this->postJson('/api/v1/mcp', ['jsonrpc' => '2.0', 'id' => [], 'method' => 'ping'])->assertJsonPath('error.code', -32600);
         $this->postJson('/api/v1/mcp', ['jsonrpc' => '2.0', 'method' => 'notifications/initialized'])->assertStatus(202);
+    }
+
+    public function test_oauth_pkce_refresh_write_and_disconnect(): void
+    {
+        [$company, $user, $project] = $this->fixture('MCPO');
+        [, $outsider, $foreign] = $this->fixture('MCPF');
+        // A project explicitly assigned to another company stays foreign after its owner moves.
+        $foreign->update(['owner_id' => $user->id]);
+
+        $client = app(ClientRepository::class)->createAuthorizationCodeGrantClient(
+            'Muse', ['https://client.example/callback'], confidential: false
+        );
+        $key = openssl_pkey_new(['private_key_bits' => 2048]);
+        openssl_pkey_export($key, $private);
+        config([
+            'mcp.client_id' => $client->id,
+            'mcp.company_id' => $company->id,
+            'passport.private_key' => $private,
+            'passport.public_key' => openssl_pkey_get_details($key)['key'],
+        ]);
+
+        $this->postJson('/api/v1/mcp', $this->rpc('initialize'))->assertUnauthorized()
+            ->assertHeader('WWW-Authenticate', 'Bearer resource_metadata="'.rtrim(config('app.url'), '/').'/.well-known/oauth-protected-resource/api/v1/mcp"');
+        $this->getJson('/.well-known/oauth-authorization-server')
+            ->assertOk()->assertJsonPath('code_challenge_methods_supported', ['S256']);
+        $this->getJson('/.well-known/oauth-protected-resource/api/v1/mcp')
+            ->assertOk()->assertJsonPath('bearer_methods_supported', ['header']);
+
+        $verifier = str_repeat('a', 64);
+        $query = [
+            'response_type' => 'code',
+            'client_id' => $client->id,
+            'redirect_uri' => 'https://client.example/callback',
+            'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
+            'code_challenge_method' => 'S256',
+            'scope' => 'projects.read tasks.read tasks.write',
+            'state' => 'muse-state',
+        ];
+
+        $this->actingAs($outsider)->get('/oauth/authorize?'.http_build_query($query))->assertForbidden();
+        $this->get('/settings/platform/muse')->assertForbidden();
+        $this->actingAs($user)->get('/settings/platform/muse')->assertOk()->assertSee('/api/v1/mcp');
+        $this->get('/oauth/authorize?'.http_build_query(['code_challenge_method' => 'plain'] + $query))
+            ->assertBadRequest();
+        $this->get('/oauth/authorize?'.http_build_query($query))->assertOk()->assertSee('Muse');
+        $redirect = $this->post('/oauth/authorize', ['auth_token' => session('authToken')])->assertRedirect();
+        parse_str(parse_url($redirect->headers->get('Location'), PHP_URL_QUERY), $callback);
+        $this->assertSame('muse-state', $callback['state']);
+
+        $exchange = [
+            'grant_type' => 'authorization_code', 'client_id' => $client->id, 'code' => $callback['code'],
+            'redirect_uri' => $query['redirect_uri'], 'code_verifier' => $verifier,
+        ];
+        $this->post('/oauth/token', ['code_verifier' => str_repeat('b', 64)] + $exchange)
+            ->assertStatus(400);
+        $issued = $this->post('/oauth/token', $exchange)->assertOk()->json();
+
+        $call = fn (string $name, array $arguments) => $this->rpc('tools/call', compact('name', 'arguments'));
+        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertUnauthorized();
+        $this->withToken($issued['access_token']);
+        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(4, 'result.tools');
+        $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $foreign->id, 'title' => 'Foreign']))
+            ->assertJsonPath('result.isError', true);
+        $created = $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $project->id, 'title' => 'Muse task']))
+            ->assertOk()->assertJsonPath('result.isError', false);
+        $task = json_decode($created->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'status' => 'done']))
+            ->assertJsonPath('result.isError', false);
+        $this->assertDatabaseHas('taskit_todos', ['id' => $task['id'], 'status' => 'done', 'company_id' => $company->id]);
+
+        $refresh = ['grant_type' => 'refresh_token', 'client_id' => $client->id, 'refresh_token' => $issued['refresh_token']];
+        $rotated = $this->flushHeaders()->post('/oauth/token', ['scope' => 'tasks.read'] + $refresh)->assertOk()->json();
+        Auth::forgetGuards();
+        $this->actingAs($user)->withToken($rotated['access_token'])
+            ->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(1, 'result.tools');
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'status' => 'todo']))
+            ->assertJsonPath('error.code', -32602);
+        $this->flushHeaders();
+        $this->post('/oauth/token', $refresh)->assertStatus(400);
+        $this->delete('/settings/platform/muse')->assertRedirect();
+        Auth::forgetGuards();
+        $this->withToken($rotated['access_token'])->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertUnauthorized();
+        $this->flushHeaders()->post('/oauth/token', ['refresh_token' => $rotated['refresh_token']] + $refresh)->assertStatus(400);
     }
 }

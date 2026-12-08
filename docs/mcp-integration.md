@@ -1,20 +1,21 @@
-# ZapTask MCP prototype
+# ZapTask MCP for Muse
 
-POST /api/v1/mcp using a dedicated scoped company API key in the Authorization: Bearer header. Use tasks.read and/or projects.read. Never use a broad production key for testing. Revoke the key after testing.
+The stateless Streamable HTTP endpoint is `POST /api/v1/mcp`. The connector supports OAuth authorization code with S256 PKCE, short-lived access tokens, and rotating refresh tokens. ZapTask exposes OAuth discovery through the endpoint's `WWW-Authenticate` challenge. Existing scoped company API keys can still use the read tools.
 
-The stateless JSON-RPC prototype supports initialize, ping, tools/list and tools/call for list_tasks and list_projects. No writes are exposed. It reuses the existing platform authentication and controllers.
+| OAuth scope | Tools |
+| --- | --- |
+| `projects.read` | `list_projects` |
+| `tasks.read` | `list_tasks` |
+| `tasks.write` | `create_task`, `update_task` |
 
-Example request body:
-```json
-{"jsonrpc":"2.0","id":1,"method":"tools/list"}
-```
+Write tools require user consent and only operate on visible projects within the configured company. ZapTask attributes changes to the consenting user in activity history. Create accepts a project ID, a title and an optional status. Update accepts a task ID and a new title or status.
 
-## Release gates
+## Configure staging
 
-- Verify Meta Muse's actual connector protocol, registration and authentication requirements independently. Compatibility is not established.
-- Add OAuth authorization and revocation if required; company API keys are not individual user consent.
-- Test expired/revoked keys, missing permissions, session/PAT rejection, cross-company isolation, malformed requests and pagination.
-- Review project/task visibility and minimise returned fields, including metadata and descriptions.
-- Validate MCP transport, protocol negotiation, origin handling and client interoperability.
-- Add user-facing integration settings and audited write operations only after the read-only security review.
-- Run Laravel tests and a staging integration test before merging or deploying.
+1. Run Laravel migrations and provision the Passport signing key pair with your deployment's secret manager. Use persistent `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY` values across application instances.
+2. Verify the exact HTTPS redirect URI in your Muse client. Create a public Passport client via `php artisan passport:client --public --name=Muse --redirect_uri=<verified-redirect-uri>`.
+3. Set `MCP_OAUTH_CLIENT_ID` to the new client ID and `MCP_OAUTH_COMPANY_ID` to the pilot company's ID. Use a new client ID if changing the company. Public OAuth and discovery remain disabled until both are configured.
+4. Supply the client ID to the Muse client and use the HTTPS ZapTask MCP URL from the Muse integration settings at `/settings/platform/muse`. This pilot uses a pre-registered public client.
+5. Test discovery, browser sign-in, consent, tool listing, read and write in a disposable staging project, refresh and disconnect. **Revoke my Muse access** revokes your existing OAuth access tokens, refresh tokens and unused authorization codes for the connector.
+
+Production rollout requires the actual Muse client to support this registration and OAuth flow and pass the staging exercise.
