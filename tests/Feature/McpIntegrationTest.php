@@ -121,7 +121,7 @@ class McpIntegrationTest extends TestCase
             'redirect_uri' => 'https://client.example/callback',
             'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
             'code_challenge_method' => 'S256',
-            'scope' => 'projects.read tasks.read tasks.write',
+            'scope' => 'projects.read tasks.read tasks.write tasks.delete projects.write',
             'state' => 'muse-state',
         ];
 
@@ -146,15 +146,30 @@ class McpIntegrationTest extends TestCase
         $call = fn (string $name, array $arguments) => $this->rpc('tools/call', compact('name', 'arguments'));
         $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertUnauthorized();
         $this->withToken($issued['access_token']);
-        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(4, 'result.tools');
+        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(7, 'result.tools');
         $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $foreign->id, 'title' => 'Foreign']))
             ->assertJsonPath('result.isError', true);
         $created = $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $project->id, 'title' => 'Muse task']))
             ->assertOk()->assertJsonPath('result.isError', false);
         $task = json_decode($created->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
-        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'status' => 'done']))
-            ->assertJsonPath('result.isError', false);
+        foreach (['in-progress', 'qa-testing', 'done'] as $status) {
+            $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'status' => $status]))
+                ->assertJsonPath('result.isError', false);
+            $this->assertDatabaseHas('taskit_todos', ['id' => $task['id'], 'status' => $status]);
+        }
         $this->assertDatabaseHas('taskit_todos', ['id' => $task['id'], 'status' => 'done', 'company_id' => $company->id]);
+
+        $createdProject = $this->postJson('/api/v1/mcp', $call('create_project', ['name' => 'Muse Project']))
+            ->assertJsonPath('result.isError', false);
+        $newProject = json_decode($createdProject->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
+        $this->postJson('/api/v1/mcp', $call('update_project', ['project_id' => $foreign->id, 'name' => 'Foreign']))
+            ->assertJsonPath('result.isError', true);
+        $this->postJson('/api/v1/mcp', $call('update_project', ['project_id' => $newProject['id'], 'name' => 'Renamed by Muse']))
+            ->assertJsonPath('result.isError', false);
+        $this->assertDatabaseHas('taskit_projects', ['id' => $newProject['id'], 'name' => 'Renamed by Muse', 'company_id' => $company->id]);
+        $this->postJson('/api/v1/mcp', $call('delete_task', ['task_id' => $task['id']]))
+            ->assertJsonPath('result.isError', false);
+        $this->assertNull(Todo::find($task['id']));
 
         $refresh = ['grant_type' => 'refresh_token', 'client_id' => $client->id, 'refresh_token' => $issued['refresh_token']];
         $rotated = $this->flushHeaders()->post('/oauth/token', ['scope' => 'tasks.read'] + $refresh)->assertOk()->json();
@@ -162,6 +177,10 @@ class McpIntegrationTest extends TestCase
         $this->actingAs($user)->withToken($rotated['access_token'])
             ->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(1, 'result.tools');
         $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'status' => 'todo']))
+            ->assertJsonPath('error.code', -32602);
+        $this->postJson('/api/v1/mcp', $call('delete_task', ['task_id' => $task['id']]))
+            ->assertJsonPath('error.code', -32602);
+        $this->postJson('/api/v1/mcp', $call('create_project', ['name' => 'Read-only connection']))
             ->assertJsonPath('error.code', -32602);
         $this->flushHeaders();
         $this->post('/oauth/token', $refresh)->assertStatus(400);

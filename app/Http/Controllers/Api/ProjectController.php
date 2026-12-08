@@ -74,7 +74,7 @@ class ProjectController extends Controller
             ], 422);
         }
 
-        $user = Auth::user();
+        $user = $request->user();
         
         // Check project limits for company users
         if ($user->company_id) {
@@ -197,7 +197,7 @@ class ProjectController extends Controller
      */
     public function update(Request $request, Project $project): JsonResponse
     {
-        $user = Auth::user();
+        $user = $request->user();
         
         if (!$project->canAccess($user->id)) {
             return response()->json([
