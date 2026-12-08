@@ -1,0 +1,153 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Laravel\Passport\Client;
+use Laravel\Passport\Contracts\AuthorizationViewResponse;
+use Laravel\Passport\Http\Controllers\AccessTokenController;
+use Laravel\Passport\Http\Controllers\ApproveAuthorizationController;
+use Laravel\Passport\Http\Controllers\AuthorizationController;
+use Laravel\Passport\Passport;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+
+class McpOAuthController
+{
+    public static function url(string $path = ''): string
+    {
+        return rtrim(config('app.url'), '/').$path;
+    }
+
+    public static function enabled(): bool
+    {
+        return config('mcp.company_id') > 0 && filled(config('mcp.client_id'));
+    }
+
+    public static function canConnect(?User $user): bool
+    {
+        return self::enabled() && $user && (int) $user->company_id === config('mcp.company_id');
+    }
+
+    public function resourceMetadata()
+    {
+        abort_unless(self::enabled(), 404);
+
+        return response()->json([
+            'resource' => self::url('/api/v1/mcp'),
+            'authorization_servers' => [self::url()],
+            'bearer_methods_supported' => ['header'],
+            'scopes_supported' => Passport::scopeIds(),
+        ]);
+    }
+
+    public function serverMetadata()
+    {
+        abort_unless(self::enabled(), 404);
+
+        return response()->json([
+            'issuer' => self::url(),
+            'authorization_endpoint' => self::url('/oauth/authorize'),
+            'token_endpoint' => self::url('/oauth/token'),
+            'response_types_supported' => ['code'],
+            'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'code_challenge_methods_supported' => ['S256'],
+            'token_endpoint_auth_methods_supported' => ['none'],
+            'scopes_supported' => Passport::scopeIds(),
+        ]);
+    }
+
+    public function authorize(
+        AuthorizationController $controller,
+        ServerRequestInterface $psrRequest,
+        Request $request,
+        ResponseInterface $response,
+        AuthorizationViewResponse $view
+    ) {
+        abort_unless(self::canConnect($request->user()), 403);
+        abort_unless(
+            $request->query('client_id') === (string) config('mcp.client_id')
+                && $request->query('response_type') === 'code'
+                && $request->query('code_challenge_method') === 'S256'
+                && is_string($request->query('code_challenge'))
+                && preg_match('/^[A-Za-z0-9_-]{43}$/D', $request->query('code_challenge'))
+                && in_array($request->query('resource'), [null, self::url('/api/v1/mcp')], true),
+            400
+        );
+
+        $scopes = $request->string('scope')->explode(' ')->filter()->all();
+        abort_if(array_diff($scopes, Passport::scopeIds()), 400, 'Select supported MCP scopes.');
+
+        $request->session()->put('mcp_consent', [$request->user()->getAuthIdentifier(), config('mcp.client_id')]);
+
+        return $controller->authorize($psrRequest, $request, $response, $view);
+    }
+
+    public function approve(ApproveAuthorizationController $controller, Request $request, ResponseInterface $response)
+    {
+        abort_unless(
+            self::canConnect($request->user())
+                && $request->session()->pull('mcp_consent') === [$request->user()->getAuthIdentifier(), config('mcp.client_id')],
+            403
+        );
+
+        return $controller->approve($request, $response);
+    }
+
+    public function token(AccessTokenController $controller, ServerRequestInterface $request, ResponseInterface $response)
+    {
+        $body = (array) $request->getParsedBody();
+        if (! self::enabled()
+            || ($body['client_id'] ?? null) !== (string) config('mcp.client_id')
+            || ! in_array($body['grant_type'] ?? null, ['authorization_code', 'refresh_token'], true)
+            || ! in_array($body['resource'] ?? null, [null, self::url('/api/v1/mcp')], true)) {
+            return response()->json(['error' => 'invalid_request'], 400);
+        }
+
+        // Serialize exchanges and disconnects so a refresh cannot outlive revocation.
+        return DB::transaction(function () use ($controller, $request, $response) {
+            $client = self::lockClient();
+            if (! $client || $client->revoked || $client->confidential()) {
+                return response()->json(['error' => 'invalid_client'], 400);
+            }
+
+            return $controller->issueToken($request, $response);
+        });
+    }
+
+    public function settings(Request $request)
+    {
+        abort_unless(self::canConnect($request->user()), 403);
+
+        return view('oauth.settings', ['endpoint' => self::url('/api/v1/mcp')]);
+    }
+
+    public function disconnect(Request $request)
+    {
+        abort_unless(self::canConnect($request->user()), 403);
+        $userId = $request->user()->getAuthIdentifier();
+
+        DB::transaction(function () use ($userId) {
+            $client = self::lockClient();
+            abort_unless($client, 404);
+
+            $tokens = $client->tokens()->where('user_id', $userId);
+            Passport::refreshToken()->newQuery()
+                ->whereIn('access_token_id', (clone $tokens)->select('id'))
+                ->update(['revoked' => true]);
+            $tokens->update(['revoked' => true]);
+            $client->authCodes()->where('user_id', $userId)->update(['revoked' => true]);
+        });
+
+        $request->session()->forget(['mcp_consent', 'authRequest', 'authToken']);
+
+        return redirect()->route('platform.muse.settings')->with('success', 'Muse access revoked.');
+    }
+
+    private static function lockClient(): ?Client
+    {
+        return Passport::client()->newQuery()->lockForUpdate()->find(config('mcp.client_id'));
+    }
+}

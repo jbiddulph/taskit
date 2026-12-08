@@ -1,0 +1,43 @@
+name: MCP Passport compatibility
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [feature/mcp-release-hardening]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, pgsql
+      - run: composer require laravel/passport:^13.0 --no-interaction --no-scripts --with-all-dependencies
+      - run: composer show laravel/passport
+      - name: Resolve security updates within existing constraints
+        run: composer update aws/aws-sdk-php dompdf/dompdf 'filament/*' league/csv livewire/livewire mtdowling/jmespath.php paragonie/sodium_compat phpunit/phpunit predis/predis psy/psysh symfony/html-sanitizer symfony/yaml --with-all-dependencies --no-interaction --no-scripts
+      - name: Audit resolved dependencies
+        run: composer audit --locked --format=json > composer-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: passport-composer-resolution
+          path: |
+            composer.json
+            composer.lock
+            composer-audit.json
+      - name: Commit audited dependencies to development branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/mcp-release-hardening' && success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add composer.json composer.lock
+          if ! git diff --cached --quiet; then
+            git commit -m "Install audited Laravel Passport dependencies"
+            git push origin HEAD:refs/heads/feature/mcp-release-hardening
+          fi

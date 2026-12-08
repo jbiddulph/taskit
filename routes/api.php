@@ -348,6 +348,7 @@ Route::middleware(['web', 'auth', 'subscription.access', 'api.rate.limit:api,60,
     Route::post('notifications', [NotificationController::class, 'store']); // For testing
 });
 
-// Experimental read-only MCP endpoint; scoped API keys only.
+// Stateless Streamable HTTP. Server-sent event streams are optional.
+Route::match(['get', 'delete'], 'v1/mcp', fn () => response('', 405)->header('Allow', 'POST'));
 Route::post('v1/mcp', \App\Http\Controllers\Api\V1\McpController::class)
-    ->middleware(['api.rate.limit:api,60,1', 'platform.auth']);
+    ->middleware(['api.rate.limit:mcp,60,1', \App\Http\Middleware\AuthenticateMcp::class]);
