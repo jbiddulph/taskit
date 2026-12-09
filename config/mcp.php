@@ -2,5 +2,6 @@
 
 return [
     'client_id' => env('MCP_OAUTH_CLIENT_ID'),
+    'offer_write_scopes' => (bool) env('MCP_OAUTH_OFFER_WRITE_SCOPES', false),
     'company_id' => (int) env('MCP_OAUTH_COMPANY_ID', 0),
 ];

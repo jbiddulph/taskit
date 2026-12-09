@@ -21,3 +21,5 @@ Write tools require user consent and only operate on visible projects within the
 5. Test discovery, browser sign-in, consent, tool listing, read and write in a disposable staging project, refresh and disconnect. **Revoke my Muse access** revokes your existing OAuth access tokens, refresh tokens and unused authorization codes for the connector.
 
 Production rollout requires the actual Muse client to support this registration and OAuth flow and pass the staging exercise.
+
+For the configured Muse client, set `MCP_OAUTH_OFFER_WRITE_SCOPES=true` to offer task and project write permissions and task deletion on interactive ZapTask consent even when Muse requests read scopes. Reconnect and approve the displayed permissions to obtain a new grant. Existing tokens keep their original scopes.

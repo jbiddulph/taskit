@@ -12,11 +12,16 @@ use Laravel\Passport\Http\Controllers\AccessTokenController;
 use Laravel\Passport\Http\Controllers\ApproveAuthorizationController;
 use Laravel\Passport\Http\Controllers\AuthorizationController;
 use Laravel\Passport\Passport;
+use Lcobucci\JWT\Encoding\JoseEncoder;
+use Lcobucci\JWT\Token\Parser;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Symfony\Component\HttpFoundation\Response;
 
 class McpOAuthController
 {
+    private const WRITE_SCOPES = ['tasks.write', 'tasks.delete', 'projects.write'];
+
     public static function url(string $path = ''): string
     {
         return rtrim(config('app.url'), '/').$path;
@@ -86,6 +91,15 @@ class McpOAuthController
         $scopes = $request->string('scope')->explode(' ')->filter()->all();
         abort_if(array_diff($scopes, Passport::scopeIds()), 400, 'Select supported MCP scopes.');
 
+        $prompt = $request->string('prompt')->explode(' ')->filter();
+        if (config('mcp.offer_write_scopes') && ! $prompt->contains('none')) {
+            $scopes = array_unique([...$scopes, ...Passport::defaultScopes(), ...self::WRITE_SCOPES]);
+            $params = $psrRequest->getQueryParams();
+            $params['scope'] = implode(' ', $scopes);
+            $psrRequest = $psrRequest->withQueryParams($params);
+            $request->query->set('prompt', $prompt->push('consent')->unique()->implode(' '));
+        }
+
         $request->session()->put('mcp_consent', [$request->user()->getAuthIdentifier(), config('mcp.client_id')]);
 
         return $controller->authorize($psrRequest, $request, $response, $view);
@@ -119,8 +133,24 @@ class McpOAuthController
                 return response()->json(['error' => 'invalid_client'], 400);
             }
 
-            return $controller->issueToken($request, $response);
+            $issued = $controller->issueToken($request, $response);
+
+            return config('mcp.offer_write_scopes') ? $this->includeGrantedScopes($issued) : $issued;
         });
+    }
+
+    private function includeGrantedScopes(Response $issued): Response
+    {
+        if (! $issued->isSuccessful()) {
+            return $issued;
+        }
+
+        $payload = json_decode($issued->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        // Read the scope claim on the access token just issued by Passport.
+        $token = (new Parser(new JoseEncoder))->parse($payload['access_token']);
+        $payload['scope'] = implode(' ', $token->claims()->get('scopes'));
+
+        return $issued->setContent(json_encode($payload, JSON_THROW_ON_ERROR));
     }
 
     public function settings(Request $request)
