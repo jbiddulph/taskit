@@ -17,6 +17,11 @@ use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 use App\Models\Todo;
 
+Route::middleware(['auth', 'subscription.access', 'throttle:60,1'])->group(function () {
+    Route::post('/media/task-images', [\App\Http\Controllers\TaskInlineImageController::class, 'store']);
+    Route::get('/media/task-images/{path}', [\App\Http\Controllers\TaskInlineImageController::class, 'show'])->where('path', '.*');
+});
+
 Route::get('/', function () {
     return Inertia::render('Welcome');
 })->name('home');
