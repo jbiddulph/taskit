@@ -23,3 +23,7 @@ Write tools require user consent and only operate on visible projects within the
 Production rollout requires the actual Muse client to support this registration and OAuth flow and pass the staging exercise.
 
 For the configured Muse client, set `MCP_OAUTH_OFFER_WRITE_SCOPES=true` to offer task and project write permissions and task deletion on interactive ZapTask consent even when Muse requests read scopes. Reconnect and approve the displayed permissions to obtain a new grant. Existing tokens keep their original scopes.
+
+### Connect ChatGPT alongside Muse
+
+Register a separate public Passport client using the exact redirect URI in the ChatGPT connection setup. Set `MCP_OAUTH_CHATGPT_CLIENT_ID` to its client ID and leave `MCP_OAUTH_CLIENT_ID` set to the Muse client ID. Both clients use the configured pilot company and existing Passport keys. ChatGPT receives the scopes it requests and the user approves. Use the matching revocation button in ZapTask to revoke one connector without revoking the other.

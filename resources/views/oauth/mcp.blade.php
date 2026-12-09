@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Connect Muse to ZapTask</title>
+    <title>Connect {{ $client->name }} to ZapTask</title>
 </head>
 <body>
     <main>
@@ -26,7 +26,7 @@
             <input type="hidden" name="auth_token" value="{{ $authToken }}">
             <button type="submit">Deny access</button>
         </form>
-        <p><a href="{{ route('platform.muse.settings') }}">Manage Muse access in ZapTask</a></p>
+        <p><a href="{{ route('platform.muse.settings') }}">Manage connector access in ZapTask</a></p>
     </main>
 </body>
 </html>
