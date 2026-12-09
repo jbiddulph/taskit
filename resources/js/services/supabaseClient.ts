@@ -42,26 +42,18 @@ export const supabase = isSupabaseConfigured()
     : (null as unknown as ReturnType<typeof createClient>);
 
 export async function uploadImageToTaskitBucket(file: File): Promise<string> {
-  if (!isSupabaseConfigured() || !supabase) {
-    throw new Error('Supabase is not configured.');
-  }
-
-  const fileExt = file.name.split('.').pop();
-  const fileName = `${Date.now()}-${Math.random().toString(36).slice(2)}.${fileExt}`;
-  const filePath = `todos/${fileName}`;
-
-  const { error } = await supabase.storage.from('taskit').upload(filePath, file, {
-    cacheControl: '3600',
-    upsert: false,
-    contentType: file.type,
-  });
-
-  if (error) throw error;
-
-  const { data } = supabase.storage.from('taskit').getPublicUrl(filePath);
-  return data.publicUrl;
+  const body = new FormData();
+  body.append('image', file);
+  const csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
+  const xsrf = document.cookie.split('; ').find(row => row.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=');
+  const headers: Record<string, string> = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+  if (csrf) headers['X-CSRF-TOKEN'] = csrf;
+  else if (xsrf) headers['X-XSRF-TOKEN'] = decodeURIComponent(xsrf);
+  const response = await fetch('/media/task-images', { method: 'POST', credentials: 'same-origin', headers, body });
+  if (!response.ok) throw new Error('Image upload failed.');
+  const result = await response.json();
+  return result.url;
 }
-
 export async function uploadLogoToTaskitBucket(file: File, companyName: string, companyCode: string): Promise<string> {
   const fileExt = file.name.split('.').pop();
   const timestamp = Date.now(); // Add timestamp to make filename unique
