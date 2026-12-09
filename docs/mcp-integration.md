@@ -6,11 +6,11 @@ The stateless Streamable HTTP endpoint is `POST /api/v1/mcp`. The connector supp
 | --- | --- |
 | `projects.read` | `list_projects` |
 | `tasks.read` | `list_tasks` |
-| `tasks.write` | `create_task`, `update_task` |
+| `tasks.write` | `create_task`, `update_task`, `get_task`, `list_users`, `list_tags`, `list_task_types`, `list_priorities`, `list_locations` (eligible plans), photo tools (when enabled) |
 | `tasks.delete` | `delete_task` |
 | `projects.write` | `create_project`, `update_project` |
 
-Write tools require user consent and only operate on visible projects within the configured company. ZapTask attributes changes to the consenting user in activity history. Create accepts a project ID, a title and an optional status. Update accepts a task ID and a new title or status. Task deletion takes a task ID. Project creation accepts a name with an optional description and color. Project editing takes a project ID and changes to those fields.
+Write tools require user consent and only operate on visible projects within the configured company. ZapTask attributes changes to the consenting user in activity history. Create requires a project ID and title. Create and update support description (notes), type, priority, assignee_id (company user), due_date (YYYY-MM-DD), tags (comma-separated), asset_id (active predefined location), location_address and status. Update requires a task ID and changes only provided fields. Null clears optional fields. Project moves transfer eligible direct subtasks to the destination board; inconsistent or nested subtask trees are rejected. Task deletion takes a task ID. Project creation accepts a name with an optional description and color. Project editing takes a project ID and changes to those fields.
 
 ## Configure staging
 
@@ -27,3 +27,9 @@ For the configured Muse client, set `MCP_OAUTH_OFFER_WRITE_SCOPES=true` to offer
 ### Connect ChatGPT alongside Muse
 
 Register a separate public Passport client using the exact redirect URI in the ChatGPT connection setup. Set `MCP_OAUTH_CHATGPT_CLIENT_ID` to its client ID and leave `MCP_OAUTH_CLIENT_ID` set to the Muse client ID. Both clients use the configured pilot company and existing Passport keys. ChatGPT receives the scopes it requests and the user approves. Use the matching revocation button in ZapTask to revoke one connector without revoking the other.
+
+### Task photos (opt-in)
+
+The tools upload_task_photo, replace_task_photo and remove_task_photo use the existing private task attachment store and require tasks.write and the same ownership as dashboard attachment edits. Upload and replacement require actual base64 JPEG, PNG or WebP bytes (maximum 2 MiB) and a filename; replacement/removal require the photo ID from get_task. The service does not fetch remote URLs. Never invent base64 data. Upload a task first, then attach the photo separately.
+
+MCP_PHOTO_UPLOADS_ENABLED defaults to false. Do not enable on Heroku's ephemeral local filesystem. First provision durable private storage shared with the dashboard attachment reader, and verify file access, replacement/removal and actual client file transfer in staging. Muse and ChatGPT file transfer is not yet verified. Do not expose the private disk publicly.
