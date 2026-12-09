@@ -16,7 +16,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Facades\Storage;
+use App\Services\TaskAttachmentStorage;
+use App\Jobs\DeleteTaskAttachmentObject;
 use Illuminate\Support\Str;
 
 class McpController
@@ -193,7 +194,7 @@ class McpController
         if (! $user instanceof User || (int) $user->company_id !== $companyId) {
             return null;
         }
-        $disk = Storage::disk('private');
+        $disk = app(TaskAttachmentStorage::class);
         $newPath = null;
         try {
             return DB::transaction(function () use ($name, $args, $companyId, $user, $disk, &$newPath) {
@@ -213,7 +214,7 @@ class McpController
                 if ($name === 'remove_task_photo') {
                     $photo->delete();
                     Activity::createTodoActivity($task, $user, 'attachment_deleted', ['attachment_id' => $photo->id]);
-                    DB::afterCommit(fn () => $disk->delete($oldPath));
+                    DeleteTaskAttachmentObject::dispatch($oldPath)->afterCommit();
                     return ['id' => $photo->id, 'deleted' => true];
                 }
                 $bytes = base64_decode($args['image_base64'], true);
@@ -224,28 +225,28 @@ class McpController
                 $mime = $image['mime'] ?? '';
                 $extensions = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
                 if (! isset($extensions[$mime]) || $image[0] > 8000 || $image[1] > 8000 || $image[0] * $image[1] > 25000000
-                    || (new \\finfo(FILEINFO_MIME_TYPE))->buffer($bytes) !== $mime) {
+                    || (new \finfo(FILEINFO_MIME_TYPE))->buffer($bytes) !== $mime) {
                     return null;
                 }
                 $filename = Str::uuid().'.'.$extensions[$mime];
-                $path = 'todo-attachments/'.$filename;
-                if (! $disk->put($path, $bytes)) {
+                $path = $disk->path($task, $filename);
+                if (! $disk->put($path, $bytes, $mime)) {
                     return null;
                 }
                 $newPath = $path;
                 $original = preg_replace('/[^A-Za-z0-9_-]/', '_', pathinfo($args['filename'], PATHINFO_FILENAME)).'.'.$extensions[$mime];
                 if ($photo) {
                     $photo->update(['filename' => $filename, 'original_filename' => $original, 'mime_type' => $mime, 'file_path' => $path, 'file_size' => strlen($bytes)]);
-                    DB::afterCommit(fn () => $disk->delete($oldPath));
+                    DeleteTaskAttachmentObject::dispatch($oldPath)->afterCommit();
                 } else {
                     $photo = $task->addAttachment($path, $original, $mime, strlen($bytes), $user);
                 }
                 Activity::createTodoActivity($task, $user, $oldPath ? 'todo_updated' : 'attachment_uploaded', ['attachment_id' => $photo->id]);
                 return $this->photoDetails($photo);
             });
-        } catch (\\Throwable $e) {
+        } catch (\Throwable $e) {
             if ($newPath && ! TodoAttachment::query()->where('file_path', $newPath)->exists()) {
-                $disk->delete($newPath);
+                DeleteTaskAttachmentObject::dispatch($newPath);
             }
             report($e);
             return null;
