@@ -103,6 +103,7 @@ class McpIntegrationTest extends TestCase
         config([
             'mcp.client_id' => $client->id,
             'mcp.company_id' => $company->id,
+            'mcp.offer_write_scopes' => true,
             'passport.private_key' => $private,
             'passport.public_key' => openssl_pkey_get_details($key)['key'],
         ]);
@@ -121,7 +122,7 @@ class McpIntegrationTest extends TestCase
             'redirect_uri' => 'https://client.example/callback',
             'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
             'code_challenge_method' => 'S256',
-            'scope' => 'projects.read tasks.read tasks.write tasks.delete projects.write',
+            'scope' => 'projects.read tasks.read',
             'state' => 'muse-state',
         ];
 
@@ -130,7 +131,7 @@ class McpIntegrationTest extends TestCase
         $this->actingAs($user)->get('/settings/platform/muse')->assertOk()->assertSee('/api/v1/mcp');
         $this->get('/oauth/authorize?'.http_build_query(['code_challenge_method' => 'plain'] + $query))
             ->assertBadRequest();
-        $this->get('/oauth/authorize?'.http_build_query($query))->assertOk()->assertSee('Muse');
+        $this->get('/oauth/authorize?'.http_build_query($query))->assertOk()->assertSee('Muse')->assertSee('Create and update tasks')->assertSee('Delete tasks')->assertSee('Create and update projects');
         $redirect = $this->post('/oauth/authorize', ['auth_token' => session('authToken')])->assertRedirect();
         parse_str(parse_url($redirect->headers->get('Location'), PHP_URL_QUERY), $callback);
         $this->assertSame('muse-state', $callback['state']);
@@ -142,6 +143,10 @@ class McpIntegrationTest extends TestCase
         $this->post('/oauth/token', ['code_verifier' => str_repeat('b', 64)] + $exchange)
             ->assertStatus(400);
         $issued = $this->post('/oauth/token', $exchange)->assertOk()->json();
+
+        $this->assertContains('tasks.write', explode(' ', $issued['scope']));
+        $this->assertContains('tasks.delete', explode(' ', $issued['scope']));
+        $this->assertContains('projects.write', explode(' ', $issued['scope']));
 
         $call = fn (string $name, array $arguments) => $this->rpc('tools/call', compact('name', 'arguments'));
         $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertUnauthorized();
@@ -173,6 +178,7 @@ class McpIntegrationTest extends TestCase
 
         $refresh = ['grant_type' => 'refresh_token', 'client_id' => $client->id, 'refresh_token' => $issued['refresh_token']];
         $rotated = $this->flushHeaders()->post('/oauth/token', ['scope' => 'tasks.read'] + $refresh)->assertOk()->json();
+        $this->assertSame('tasks.read', $rotated['scope']);
         Auth::forgetGuards();
         $this->actingAs($user)->withToken($rotated['access_token'])
             ->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(1, 'result.tools');
