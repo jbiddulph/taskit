@@ -10,7 +10,8 @@ use App\Services\TodoWebSocketService;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Storage;
+use App\Services\TaskAttachmentStorage;
+use App\Jobs\DeleteTaskAttachmentObject;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 
@@ -76,13 +77,22 @@ class TodoAttachmentController extends Controller
         $fileSize = $file->getSize();
         
         // Generate unique filename
-        $filename = Str::uuid() . '.' . $file->getClientOriginalExtension();
+        $filename = Str::uuid() . '.' . ($file->guessExtension() ?: 'bin');
         
         // Store file in private storage
-        $filePath = $file->storeAs('todo-attachments', $filename, 'private');
+        $storage = app(TaskAttachmentStorage::class);
+        $filePath = $storage->path($todo, $filename);
+        if (! $storage->put($filePath, $file->getContent(), $mimeType)) {
+            return response()->json(['success' => false, 'message' => 'Storage upload failed'], 503);
+        }
         
         // Create attachment record
-        $attachment = $todo->addAttachment($filePath, $originalFilename, $mimeType, $fileSize, $user);
+        try {
+            $attachment = $todo->addAttachment($filePath, $originalFilename, $mimeType, $fileSize, $user);
+        } catch (\Throwable $e) {
+            DeleteTaskAttachmentObject::dispatch($filePath);
+            throw $e;
+        }
         $attachment->load('user');
 
         // Send real-time notification
@@ -145,14 +155,14 @@ class TodoAttachmentController extends Controller
             ], 403);
         }
 
-        if (!Storage::disk('private')->exists($attachment->file_path)) {
+        if (!app(TaskAttachmentStorage::class)->exists($attachment->file_path)) {
             return response()->json([
                 'success' => false,
                 'message' => 'File not found'
             ], 404);
         }
 
-        return Storage::disk('private')->download(
+        return app(TaskAttachmentStorage::class)->download(
             $attachment->file_path,
             $attachment->original_filename
         );
@@ -179,10 +189,6 @@ class TodoAttachmentController extends Controller
             ], 403);
         }
 
-        // Delete file from storage
-        if (Storage::disk('private')->exists($attachment->file_path)) {
-            Storage::disk('private')->delete($attachment->file_path);
-        }
 
         $todoTitle = $attachment->todo->title;
         $todoId = $attachment->todo_id;
@@ -236,14 +242,14 @@ class TodoAttachmentController extends Controller
             ], 400);
         }
 
-        if (!Storage::disk('private')->exists($attachment->file_path)) {
+        if (!app(TaskAttachmentStorage::class)->exists($attachment->file_path)) {
             return response()->json([
                 'success' => false,
                 'message' => 'File not found'
             ], 404);
         }
 
-        $file = Storage::disk('private')->get($attachment->file_path);
+        $file = app(TaskAttachmentStorage::class)->get($attachment->file_path);
         
         return response($file)
             ->header('Content-Type', $attachment->mime_type)
