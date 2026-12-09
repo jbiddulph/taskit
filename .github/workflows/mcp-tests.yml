@@ -41,3 +41,5 @@ jobs:
       - run: php artisan test --filter=McpOAuthMigrationTest
       - run: php artisan test --filter=McpOAuthGuardTest
       - run: php artisan test --filter=McpIntegrationTest
+      - run: php artisan test --filter=PrivateTaskImagesTest
+      - run: php artisan test --filter=PropertyPhotosTest
