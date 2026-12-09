@@ -233,34 +233,7 @@ class McpController
             $projectFields = [
                 'name' => $title,
                 'description' => ['type' => ['string', 'null']],
-                'color' => ['type' => 'string', 'pattern' => '^#[0-9A-Fa-f]{6}
-    }
-
-    private function tool(string $name, string $description, array $properties, array $rules, array $required = []): array
-    {
-        $readOnly = str_starts_with($name, 'list_');
-
-        return [
-            'definition' => [
-                'name' => $name, 'description' => $description,
-                'inputSchema' => [
-                    'type' => 'object', 'properties' => $properties, 'required' => $required, 'additionalProperties' => false,
-                ],
-                'annotations' => ['readOnlyHint' => $readOnly, 'destructiveHint' => $name === 'delete_task', 'openWorldHint' => false],
-            ],
-            'rules' => $rules,
-        ];
-    }
-
-    private function toolResult(array|string $data, bool $isError = false): array
-    {
-        return [
-            'content' => [['type' => 'text', 'text' => is_array($data) ? json_encode($data, JSON_THROW_ON_ERROR) : $data]],
-            'isError' => $isError,
-        ];
-    }
-}
-],
+                'color' => ['type' => 'string', 'pattern' => '^#[0-9A-Fa-f]{6}$'],
             ];
             $projectRules = [
                 'description' => 'nullable|string',
@@ -288,7 +261,7 @@ class McpController
                 'inputSchema' => [
                     'type' => 'object', 'properties' => $properties, 'required' => $required, 'additionalProperties' => false,
                 ],
-                'annotations' => ['readOnlyHint' => $readOnly, 'destructiveHint' => false, 'openWorldHint' => false],
+                'annotations' => ['readOnlyHint' => $readOnly, 'destructiveHint' => $name === 'delete_task', 'openWorldHint' => false],
             ],
             'rules' => $rules,
         ];
