@@ -202,15 +202,15 @@ class McpIntegrationTest extends TestCase
             ->assertJsonPath('result.isError', false);
         $this->assertDatabaseHas('taskit_todos', ['id' => $child->id, 'project_id' => $newProject['id']]);
         $this->assertSame(Todo::find($task['id'])->project_group_id, $child->fresh()->project_group_id);
-        \\Illuminate\\Support\\Facades\\Storage::fake('private');
+        \Illuminate\Support\Facades\Storage::fake('task_attachments');
         $image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=';
         $photoArgs = ['task_id' => $task['id'], 'filename' => 'photo.png', 'image_base64' => $image];
         $this->postJson('/api/v1/mcp', $call('upload_task_photo', ['image_base64' => base64_encode('not an image')] + $photoArgs))
             ->assertJsonPath('result.isError', true);
         $uploaded = $this->postJson('/api/v1/mcp', $call('upload_task_photo', $photoArgs))->assertJsonPath('result.isError', false);
         $photo = json_decode($uploaded->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
-        $attachment = \\App\\Models\\TodoAttachment::findOrFail($photo['id']);
-        \\Illuminate\\Support\\Facades\\Storage::disk('private')->assertExists($attachment->file_path);
+        $attachment = \App\Models\TodoAttachment::findOrFail($photo['id']);
+        \Illuminate\Support\Facades\Storage::disk('task_attachments')->assertExists(substr($attachment->file_path, strlen('supabase:')));
         $this->postJson('/api/v1/mcp', $call('replace_task_photo', ['photo_id' => $photo['id']] + $photoArgs))
             ->assertJsonPath('result.isError', false);
         $this->postJson('/api/v1/mcp', $call('remove_task_photo', ['task_id' => $task['id'], 'photo_id' => $photo['id']]))
