@@ -230,7 +230,7 @@
       
       <div class="flex items-center gap-1 text-gray-500 shrink-0 text-[11px]">
         <span
-          v-if="todo.latitude != null && todo.longitude != null"
+          v-if="todo.location_address || todo.location_name || (todo.latitude != null && todo.longitude != null)"
           class="inline-flex items-center text-blue-600 dark:text-blue-400"
           :title="todo.location_name || todo.location_address || 'Location set'"
         >

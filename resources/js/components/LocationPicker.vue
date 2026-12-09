@@ -35,9 +35,11 @@ const mapError = ref<string | null>(null);
 
 let marker: mapboxgl.Marker | null = null;
 
-const hasLocation = computed(
+const hasCoordinates = computed(
     () => props.modelValue.latitude != null && props.modelValue.longitude != null,
 );
+
+const hasLocation = computed(() => hasCoordinates.value || Boolean(props.modelValue.location_address || props.modelValue.location_name));
 
 const emptyLocation = (): LocationValue => ({
     location_name: null,
@@ -74,11 +76,11 @@ const { mapReady, getMap, scheduleMapInit } = useMapboxMap(
             props.modelValue.longitude != null && props.modelValue.latitude != null
                 ? [props.modelValue.longitude, props.modelValue.latitude]
                 : DEFAULT_MAP_CENTER,
-        zoom: hasLocation.value ? 13 : DEFAULT_MAP_ZOOM,
+        zoom: hasCoordinates.value ? 13 : DEFAULT_MAP_ZOOM,
     }),
     (map) => {
         map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), 'top-right');
-        if (hasLocation.value) {
+        if (hasCoordinates.value) {
             placeMarker(props.modelValue.longitude as number, props.modelValue.latitude as number);
         }
         map.on('click', async (event) => {
@@ -106,7 +108,49 @@ const { mapReady, getMap, scheduleMapInit } = useMapboxMap(
     },
 );
 
+const addressResults = ref<Awaited<ReturnType<typeof mapboxApi.geocode>>>([]);
+const searching = ref(false);
+const searchMessage = ref('');
+let searchSequence = 0;
+const changeAddress = (event: Event) => {
+    searchSequence++;
+    searching.value = false;
+    addressResults.value = [];
+    searchMessage.value = '';
+    updateLocation({ location_address: (event.target as HTMLInputElement).value || null, location_name: null, latitude: null, longitude: null });
+    marker?.remove();
+    marker = null;
+};
+const findAddress = async () => {
+    const query = props.modelValue.location_address?.trim();
+    if (!query || props.disabled) return;
+    const sequence = ++searchSequence;
+    searching.value = true;
+    searchMessage.value = '';
+    addressResults.value = [];
+    try {
+        const results = await mapboxApi.geocode(query);
+        if (sequence !== searchSequence) return;
+        addressResults.value = results;
+        if (!results.length) searchMessage.value = 'No map matches. You can still save the address.';
+    } catch {
+        if (sequence === searchSequence) searchMessage.value = 'Map search unavailable. You can still save the address.';
+    } finally {
+        if (sequence === searchSequence) searching.value = false;
+    }
+};
+const selectAddress = (result: LocationValue) => {
+    searchSequence++;
+    searching.value = false;
+    addressResults.value = [];
+    updateLocation(result);
+};
+
 const clearLocation = () => {
+    searchSequence++;
+    searching.value = false;
+    addressResults.value = [];
+    searchMessage.value = '';
     updateLocation(emptyLocation());
     marker?.remove();
     marker = null;
@@ -117,6 +161,9 @@ watch(
     ([latitude, longitude]) => {
         if (getMap() && latitude != null && longitude != null) {
             placeMarker(longitude as number, latitude as number);
+        } else {
+            marker?.remove();
+            marker = null;
         }
     },
 );
@@ -142,6 +189,29 @@ onUnmounted(() => {
             {{ t('map.location') }}
         </label>
 
+        <div class="flex gap-2">
+            <input
+                type="text"
+                aria-label="Address"
+                placeholder="Enter an address or postcode"
+                maxlength="500"
+                :value="modelValue.location_address ?? ''"
+                :disabled="disabled"
+                class="min-w-0 flex-1 rounded-md border border-gray-300 bg-transparent px-3 py-2 text-sm dark:border-gray-600"
+                @input="changeAddress"
+                @keydown.enter.prevent="findAddress"
+            />
+            <button v-if="!disabled" type="button" :disabled="searching || !modelValue.location_address?.trim()" class="rounded-md border px-3 py-2 text-sm disabled:opacity-50" @click="findAddress">
+                {{ searching ? 'Searching…' : 'Find on map' }}
+            </button>
+        </div>
+        <p v-if="searchMessage" role="status" class="text-xs text-gray-500">{{ searchMessage }}</p>
+        <div v-if="addressResults.length" class="space-y-1">
+            <button v-for="(result, index) in addressResults" :key="index" type="button" class="block w-full rounded border px-3 py-2 text-left text-sm" @click="selectAddress(result)">
+                {{ result.location_address || result.location_name }}
+            </button>
+        </div>
+
         <div v-if="mapError" class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
             {{ mapError }}
         </div>
@@ -152,6 +222,8 @@ onUnmounted(() => {
                 class="location-picker-map h-44 w-full overflow-hidden rounded-md border border-gray-200 dark:border-gray-700"
                 :class="{ 'opacity-60': !mapReady }"
             />
+
+        </template>
 
             <div
                 v-if="hasLocation"
@@ -176,8 +248,7 @@ onUnmounted(() => {
                 </button>
             </div>
 
-            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('map.click_hint') }}</p>
-        </template>
+            <p v-if="!mapError" class="text-xs text-gray-500 dark:text-gray-400">{{ t('map.click_hint') }}</p>
     </div>
 </template>
 

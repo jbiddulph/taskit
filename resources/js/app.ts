@@ -20,10 +20,13 @@ axios.defaults.baseURL = '/api';
 // Use absolute URL so axios baseURL ('/api') is not prefixed
 axios.get(`${window.location.origin}/sanctum/csrf-cookie`, { withCredentials: true }).catch(() => {});
 
-const appName = import.meta.env.VITE_APP_NAME || 'ZapTask';
+const appName = 'ZapTask';
 
 createInertiaApp({
-    title: (title) => (title ? `${title} - ${appName}` : appName),
+    title: (title) => {
+                const value = title?.trim();
+                return !value ? appName : /\bZapTask\b/i.test(value) ? value : `${value} | ${appName}`;
+            },
     resolve: (name) => resolvePageComponent(`./pages/${name}.vue`, import.meta.glob<DefineComponent>('./pages/**/*.vue')),
     setup({ el, App, props, plugin }) {
         createApp({ render: () => h(App, props) })
