@@ -8,6 +8,7 @@ use App\Models\Project;
 use App\Models\ProjectGroup;
 use App\Models\Todo;
 use App\Models\Workspace;
+use App\Support\TodoTypes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -95,6 +96,10 @@ class TaskController extends PlatformController
         $validator = Validator::make($request->all(), [
             'title' => 'required|string|max:255',
             'description' => 'nullable|string',
+            'type' => TodoTypes::validationRule(),
+            'tags' => 'nullable|array',
+            'tags.*' => 'string|max:50',
+            'location_address' => 'nullable|string|max:500',
             'instructions' => 'nullable|string',
             'project_id' => 'nullable|integer|exists:taskit_projects,id',
             'workspace_id' => 'nullable|integer|exists:taskit_workspaces,id',
@@ -157,7 +162,9 @@ class TaskController extends PlatformController
             'title' => $request->input('title'),
             'description' => $description,
             'priority' => $priority,
-            'type' => 'Task',
+            'type' => $request->input('type', 'Task'),
+            'tags' => $request->input('tags'),
+            ...$this->locationFields($request, $assetId),
             'category' => $request->input('category'),
             'assignee' => $request->input('assigned_to'),
             'due_date' => $request->input('due_date'),
@@ -197,7 +204,12 @@ class TaskController extends PlatformController
 
         $validator = Validator::make($request->all(), [
             'title' => 'sometimes|string|max:255',
+            'project_id' => 'sometimes|required|integer|exists:taskit_projects,id',
             'description' => 'nullable|string',
+            'type' => TodoTypes::validationRule(),
+            'tags' => 'nullable|array',
+            'tags.*' => 'string|max:50',
+            'location_address' => 'nullable|string|max:500',
             'workspace_id' => 'nullable|integer|exists:taskit_workspaces,id',
             'asset_id' => 'nullable|integer|exists:taskit_operational_objects,id',
             'assigned_to' => 'nullable|string|max:255',
@@ -215,6 +227,20 @@ class TaskController extends PlatformController
         }
 
         $data = [];
+        if ($request->has('project_id') && (int) $request->project_id !== (int) $todo->project_id) {
+            $project = $this->resolveProject($request, $companyId, $user->id);
+            if (! $project || $todo->parent_task_id || $todo->subtasks()->exists()) {
+                return $this->fail('Project unavailable or task has subtasks; move through the dashboard.', 422);
+            }
+            $data['project_id'] = $project->id;
+            $data['project_group_id'] = ProjectGroup::resolveOrCreateForProject($project);
+            $data['workspace_id'] = $project->workspace_id;
+        }
+        foreach (['type', 'tags'] as $field) {
+            if ($request->has($field)) {
+                $data[$field] = $request->input($field);
+            }
+        }
 
         if ($request->has('title')) {
             $data['title'] = $request->input('title');
@@ -263,6 +289,7 @@ class TaskController extends PlatformController
             $data['operational_object_id'] = $assetId;
         }
 
+        $data = array_merge($data, $this->locationFields($request, $data['operational_object_id'] ?? null));
         $todo->update($data);
         Activity::createTodoActivity($todo, $user, 'todo_updated', $data);
         $todo->load(['checklistItems', 'asset', 'workspace', 'project']);
@@ -346,6 +373,28 @@ class TaskController extends PlatformController
         return $asset?->id;
     }
 
+    private function locationFields(Request $request, ?int $assetId): array
+    {
+        $data = [];
+        if ($request->has('asset_id')) {
+            $asset = $assetId ? OperationalObject::query()->where('company_id', $this->companyId($request))->find($assetId) : null;
+            $data = [
+                'location_name' => $asset?->name,
+                'location_address' => $asset ? implode(', ', array_filter([$asset->address_line_1, $asset->address_line_2, $asset->city, $asset->postal_code, $asset->country])) : null,
+                'latitude' => $asset?->latitude,
+                'longitude' => $asset?->longitude,
+            ];
+        }
+        if ($request->has('location_address')) {
+            if (! $request->has('asset_id') || $request->input('location_address') !== ($data['location_address'] ?? null)) {
+                $data['latitude'] = null;
+                $data['longitude'] = null;
+            }
+            $data['location_address'] = $request->input('location_address');
+        }
+        return $data;
+    }
+
     private function normalizeStatus(string $status): string
     {
         return match (strtolower($status)) {
@@ -382,6 +431,10 @@ class TaskController extends PlatformController
             'assigned_to' => $todo->assignee,
             'title' => $todo->title,
             'description' => $todo->description,
+            'type' => $todo->type,
+            'tags' => $todo->tags,
+            'location_name' => $todo->location_name,
+            'location_address' => $todo->location_address,
             'status' => $todo->status,
             'priority' => $todo->priority,
             'category' => $todo->category,
