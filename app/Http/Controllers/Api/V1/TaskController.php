@@ -12,6 +12,7 @@ use App\Support\TodoTypes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Facades\DB;
 
 class TaskController extends PlatformController
 {
@@ -227,13 +228,14 @@ class TaskController extends PlatformController
         }
 
         $data = [];
+        $movingProject = null;
         if ($request->has('project_id') && (int) $request->project_id !== (int) $todo->project_id) {
             $project = $this->resolveProject($request, $companyId, $user->id);
-            if (! $project || $todo->parent_task_id || $todo->subtasks()->exists()) {
-                return $this->fail('Project unavailable or task has subtasks; move through the dashboard.', 422);
+            if (! $project || $todo->parent_task_id) {
+                return $this->fail('Project unavailable or task is a subtask.', 422);
             }
+            $movingProject = $project;
             $data['project_id'] = $project->id;
-            $data['project_group_id'] = ProjectGroup::resolveOrCreateForProject($project);
             $data['workspace_id'] = $project->workspace_id;
         }
         foreach (['type', 'tags'] as $field) {
@@ -290,8 +292,40 @@ class TaskController extends PlatformController
         }
 
         $data = array_merge($data, $this->locationFields($request, $data['operational_object_id'] ?? null));
-        $todo->update($data);
-        Activity::createTodoActivity($todo, $user, 'todo_updated', $data);
+        $moved = DB::transaction(function () use ($todo, $user, $companyId, $movingProject, $data) {
+            $locked = Todo::query()->whereKey($todo->id)->lockForUpdate()->first();
+            if (! $locked || ($locked->company_id !== null && (int) $locked->company_id !== $companyId)) {
+                return false;
+            }
+            if ($movingProject) {
+                // Validate every child before changing any board assignment.
+                $children = $locked->subtasks()->lockForUpdate()->get();
+                foreach ($children as $child) {
+                    if ((int) $child->project_id !== (int) $locked->project_id
+                        || ($child->company_id !== null && (int) $child->company_id !== $companyId)
+                        || ($child->company_id === null && (int) $child->user()->value('company_id') !== $companyId)
+                        || $child->subtasks()->exists()) {
+                        return false;
+                    }
+                }
+                $data['project_group_id'] = ProjectGroup::resolveOrCreateForProject($movingProject);
+                foreach ($children as $child) {
+                    $child->update([
+                        'project_id' => $movingProject->id,
+                        'project_group_id' => $data['project_group_id'],
+                        'workspace_id' => $data['workspace_id'],
+                    ]);
+                }
+            }
+            $locked->update($data);
+            Activity::createTodoActivity($locked, $user, 'todo_updated', $data);
+
+            return true;
+        });
+        if (! $moved) {
+            return $this->fail('Task or subtask cannot be safely moved or updated.', 422);
+        }
+        $todo->refresh();
         $todo->load(['checklistItems', 'asset', 'workspace', 'project']);
 
         return $this->ok($this->transform($todo, true), 'Task updated.');
@@ -315,6 +349,7 @@ class TaskController extends PlatformController
     {
         return Todo::query()
             ->forCompany($this->companyId($request))
+            ->where(fn ($query) => $query->whereNull('company_id')->orWhere('company_id', $this->companyId($request)))
             ->where('id', $id)
             ->first();
     }
@@ -324,6 +359,7 @@ class TaskController extends PlatformController
         if ($request->filled('project_id')) {
             return Project::query()
                 ->forCompany($companyId)
+                ->where(fn ($query) => $query->whereNull('company_id')->orWhere('company_id', $companyId))
                 ->where('id', (int) $request->project_id)
                 ->where('is_active', true)
                 ->first();
