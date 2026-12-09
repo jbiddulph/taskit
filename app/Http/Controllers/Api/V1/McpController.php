@@ -7,6 +7,8 @@ use App\Models\Company;
 use App\Models\Project;
 use App\Models\User;
 use App\Models\Todo;
+use App\Models\OperationalObject;
+use App\Support\TodoTypes;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -75,6 +77,9 @@ class McpController
         if (! is_string($name) || ! isset($tools[$name]) || ! is_array($args)) {
             return $error(-32602, 'Unknown or unauthorized tool');
         }
+        if ($name === 'update_task' && count($args) < 2) {
+            return $error(-32602, 'Supply at least one field to update');
+        }
         $rules = $tools[$name]['rules'];
         if (array_diff(array_keys($args), array_keys($rules)) || Validator::make($args, $rules)->fails()) {
             return $error(-32602, 'Invalid tool arguments');
@@ -91,6 +96,24 @@ class McpController
             $data = $this->writeProject($request, $name, $args, $companyId);
 
             return $reply($this->toolResult($data ?? 'The project is unavailable or the company project limit was reached.', $data === null));
+        }
+
+        if ($name === 'get_task') {
+            $task = $this->tasks($companyId)->find($args['task_id']);
+            return $reply($this->toolResult($task ? $this->taskDetails($task) : 'Task unavailable.', ! $task));
+        }
+        if ($name === 'list_task_types') {
+            return $reply($this->toolResult(['items' => TodoTypes::all()]));
+        }
+        if ($name === 'list_priorities') {
+            return $reply($this->toolResult(['items' => ['Low', 'Medium', 'High', 'Critical']]));
+        }
+        if ($name === 'list_users' || $name === 'list_locations') {
+            $query = $name === 'list_users'
+                ? User::query()->where('company_id', $companyId)
+                : OperationalObject::query()->where('company_id', $companyId)->where('is_active', true);
+            $rows = $query->orderBy('id')->paginate(20, ['id', 'name'], 'page', (int) ($args['page'] ?? 1));
+            return $reply($this->toolResult(['items' => $rows->items(), 'page' => $rows->currentPage(), 'has_more' => $rows->hasMorePages()]));
         }
 
         $query = $this->projects($companyId);
@@ -131,6 +154,11 @@ class McpController
             ->whereIn('project_id', $this->projects($companyId)->select('id'));
     }
 
+    private function taskDetails(Todo $task): array
+    {
+        return Arr::only($task->toArray(), array_merge(self::TASK_FIELDS, ['description', 'type', 'assignee', 'tags', 'operational_object_id', 'location_name', 'location_address']));
+    }
+
     private function writeTask(Request $request, string $name, array $args, int $companyId): ?array
     {
         return DB::transaction(function () use ($request, $name, $args, $companyId) {
@@ -142,7 +170,21 @@ class McpController
                 return null;
             }
 
-            $input = Request::create('/', 'POST', Arr::except($args, ['task_id']) + ['source' => 'mcp']);
+            if (isset($args['project_id']) && ! $this->projects($companyId)->where('is_active', true)->lockForUpdate()->find($args['project_id'])) {
+                return null;
+            }
+            $payload = Arr::except($args, ['task_id', 'assignee_id', 'tags']);
+            if (array_key_exists('assignee_id', $args)) {
+                $assignee = isset($args['assignee_id']) ? User::query()->where('company_id', $companyId)->find($args['assignee_id']) : null;
+                if (isset($args['assignee_id']) && ! $assignee) {
+                    return null;
+                }
+                $payload['assigned_to'] = $assignee?->name;
+            }
+            if (array_key_exists('tags', $args)) {
+                $payload['tags'] = array_values(array_unique(array_filter(array_map('trim', explode(',', $args['tags'] ?? '')), fn ($tag) => $tag !== '')));
+            }
+            $input = Request::create('/', 'POST', $payload + ['source' => 'mcp']);
             $input->attributes->add($request->attributes->all());
             $controller = app(TaskController::class);
             if ($name === 'delete_task') {
@@ -157,7 +199,11 @@ class McpController
                 ? $controller->store($input)
                 : $controller->update($input, (int) $args['task_id']);
 
-            return $response->isSuccessful() ? Arr::only($response->getData(true)['data'], self::TASK_FIELDS) : null;
+            if (! $response->isSuccessful()) {
+                return null;
+            }
+            $task = $this->tasks($companyId)->find($response->getData(true)['data']['id']);
+            return $task ? $this->taskDetails($task) : null;
         });
     }
 
@@ -216,12 +262,42 @@ class McpController
         }
         if (in_array('tasks.write', $scopes, true)) {
             $statusRule = 'sometimes|in:'.implode(',', $status['enum']);
+            $nullableId = ['type' => ['integer', 'null'], 'minimum' => 1];
+            $nullableText = ['type' => ['string', 'null']];
+            $fields = [
+                'description' => $nullableText + ['description' => 'Task notes'],
+                'type' => ['type' => 'string', 'enum' => TodoTypes::all()],
+                'priority' => ['type' => 'string', 'enum' => ['Low', 'Medium', 'High', 'Critical']],
+                'assignee_id' => $nullableId,
+                'due_date' => $nullableText + ['format' => 'date'],
+                'tags' => $nullableText + ['description' => 'Comma-separated tags; null clears all'],
+                'asset_id' => $nullableId + ['description' => 'Predefined location ID from list_locations'],
+                'location_address' => $nullableText + ['maxLength' => 500],
+            ];
+            $fieldRules = [
+                'description' => 'sometimes|nullable|string|max:20000',
+                'type' => TodoTypes::requiredValidationRule(),
+                'priority' => 'sometimes|in:Low,Medium,High,Critical',
+                'assignee_id' => 'sometimes|nullable|integer|min:1',
+                'due_date' => 'sometimes|nullable|date_format:Y-m-d',
+                'tags' => 'sometimes|nullable|string|max:2000',
+                'asset_id' => 'sometimes|nullable|integer|min:1',
+                'location_address' => 'sometimes|nullable|string|max:500',
+            ];
+            $fieldRules['type'] = 'sometimes|'.TodoTypes::requiredValidationRule();
+            $tools['get_task'] = $this->tool('get_task', 'Read all task fields before editing.', ['task_id' => $id], ['task_id' => 'required|integer|min:1'], ['task_id']);
+            foreach (['list_users', 'list_locations'] as $lookup) {
+                $tools[$lookup] = $this->tool($lookup, 'List company dropdown options for task editing.', ['page' => $page], ['page' => 'sometimes|integer|min:1|max:10000']);
+            }
+            foreach (['list_task_types', 'list_priorities'] as $lookup) {
+                $tools[$lookup] = $this->tool($lookup, 'List valid task field options.', [], []);
+            }
             $tools['create_task'] = $this->tool('create_task', 'Create a task in a visible company project.', [
                 'project_id' => $id, 'title' => $title, 'status' => $status,
-            ], ['project_id' => 'required|integer|min:1', 'title' => 'required|string|max:255', 'status' => $statusRule], ['project_id', 'title']);
-            $tools['update_task'] = $this->tool('update_task', 'Change the title or status of a visible company task.', [
-                'task_id' => $id, 'title' => $title, 'status' => $status,
-            ], ['task_id' => 'required|integer|min:1', 'title' => 'required_without:status|string|max:255', 'status' => $statusRule], ['task_id']);
+            ] + $fields, ['project_id' => 'required|integer|min:1', 'title' => 'required|string|max:255', 'status' => $statusRule] + $fieldRules, ['project_id', 'title']);
+            $tools['update_task'] = $this->tool('update_task', 'Edit supplied fields of a visible company task; omitted fields are preserved.', [
+                'task_id' => $id, 'project_id' => $id, 'title' => $title, 'status' => $status,
+            ] + $fields, ['task_id' => 'required|integer|min:1', 'project_id' => 'sometimes|integer|min:1', 'title' => 'sometimes|required|string|max:255', 'status' => $statusRule] + $fieldRules, ['task_id']);
         }
 
         if (in_array('tasks.delete', $scopes, true)) {
@@ -253,7 +329,7 @@ class McpController
 
     private function tool(string $name, string $description, array $properties, array $rules, array $required = []): array
     {
-        $readOnly = str_starts_with($name, 'list_');
+        $readOnly = str_starts_with($name, 'list_') || $name === 'get_task';
 
         return [
             'definition' => [
