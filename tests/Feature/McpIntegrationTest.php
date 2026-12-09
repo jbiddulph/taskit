@@ -163,12 +163,24 @@ class McpIntegrationTest extends TestCase
         $call = fn (string $name, array $arguments) => $this->rpc('tools/call', compact('name', 'arguments'));
         $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertUnauthorized();
         $this->withToken($issued['access_token']);
-        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(7, 'result.tools');
+        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(12, 'result.tools');
         $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $foreign->id, 'title' => 'Foreign']))
             ->assertJsonPath('result.isError', true);
-        $created = $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $project->id, 'title' => 'Muse task']))
+        $created = $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $project->id, 'title' => 'Muse task', 'description' => 'Original notes', 'priority' => 'High', 'assignee_id' => $user->id, 'due_date' => '2027-01-15', 'tags' => 'Maintenance, Compliance', 'location_address' => 'Test address']))
             ->assertOk()->assertJsonPath('result.isError', false);
         $task = json_decode($created->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(['Maintenance', 'Compliance'], $task['tags']);
+        $this->assertSame('Original notes', $task['description']);
+        $this->assertSame($user->name, $task['assignee']);
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'assignee_id' => $outsider->id]))
+            ->assertJsonPath('result.isError', true);
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'project_id' => $foreign->id]))
+            ->assertJsonPath('result.isError', true);
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'priority' => 'Critical', 'due_date' => null]))
+            ->assertJsonPath('result.isError', false);
+        $this->assertDatabaseHas('taskit_todos', ['id' => $task['id'], 'description' => 'Original notes', 'priority' => 'Critical', 'due_date' => null]);
+        $this->postJson('/api/v1/mcp', $call('get_task', ['task_id' => $task['id']]))
+            ->assertJsonPath('result.isError', false);
         foreach (['in-progress', 'qa-testing', 'done'] as $status) {
             $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'status' => $status]))
                 ->assertJsonPath('result.isError', false);
