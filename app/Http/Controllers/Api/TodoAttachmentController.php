@@ -31,7 +31,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id) {
+        if (! $this->ownsTask($todo, $user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -53,7 +53,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id) {
+        if (! $this->ownsTask($todo, $user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -81,7 +81,7 @@ class TodoAttachmentController extends Controller
         
         // Store file in private storage
         $storage = app(TaskAttachmentStorage::class);
-        $filePath = $storage->path($todo, $filename);
+        $filePath = config('mcp.photo_uploads_enabled') ? $storage->path($todo, $filename) : 'todo-attachments/'.$filename;
         if (! $storage->put($filePath, $file->getContent(), $mimeType)) {
             return response()->json(['success' => false, 'message' => 'Storage upload failed'], 503);
         }
@@ -126,7 +126,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id || $attachment->todo_id !== $todo->id) {
+        if (! $this->ownsTask($todo, $user) || $attachment->todo_id !== $todo->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -148,7 +148,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id || $attachment->todo_id !== $todo->id) {
+        if (! $this->ownsTask($todo, $user) || $attachment->todo_id !== $todo->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -175,7 +175,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id || $attachment->todo_id !== $todo->id) {
+        if (! $this->ownsTask($todo, $user) || $attachment->todo_id !== $todo->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -224,18 +224,18 @@ class TodoAttachmentController extends Controller
     /**
      * Get attachment preview (for images)
      */
-    public function preview(Todo $todo, TodoAttachment $attachment): JsonResponse
+    public function preview(Todo $todo, TodoAttachment $attachment): \Symfony\Component\HttpFoundation\Response
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id || $attachment->todo_id !== $todo->id) {
+        if (! $this->ownsTask($todo, $user) || $attachment->todo_id !== $todo->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
             ], 403);
         }
 
-        if (!$attachment->is_image) {
+        if (! in_array($attachment->mime_type, ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], true)) {
             return response()->json([
                 'success' => false,
                 'message' => 'File is not an image'
@@ -253,6 +253,14 @@ class TodoAttachmentController extends Controller
         
         return response($file)
             ->header('Content-Type', $attachment->mime_type)
-            ->header('Content-Disposition', 'inline; filename="' . $attachment->original_filename . '"');
+            ->header('Content-Disposition', 'inline')
+            ->header('X-Content-Type-Options', 'nosniff')
+            ->header('Cache-Control', 'private, no-store');
+    }
+    private function ownsTask(Todo $todo, \App\Models\User $user): bool
+    {
+        return (int) $todo->user_id === (int) $user->id
+            && ($todo->company_id === null || (int) $todo->company_id === (int) $user->company_id)
+            && $todo->project()->where(fn ($query) => $query->whereNull('company_id')->orWhere('company_id', $user->company_id))->exists();
     }
 }
