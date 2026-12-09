@@ -22,6 +22,8 @@ Route::middleware(['auth', 'subscription.access', 'throttle:60,1'])->group(funct
     Route::get('/media/task-images/{path}', [\App\Http\Controllers\TaskInlineImageController::class, 'show'])->where('path', '.*');
 });
 
+Route::get('/media/company-logo/{company}', [\App\Http\Controllers\CompanyLogoController::class, 'show'])->middleware('throttle:60,1');
+
 Route::get('/', function () {
     return Inertia::render('Welcome');
 })->name('home');
