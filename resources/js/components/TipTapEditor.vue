@@ -8,6 +8,7 @@
       <button type="button" class="px-2 py-1 text-sm" @click.prevent="onImage">Image</button>
       <input ref="fileInput" type="file" accept="image/*" class="hidden" @change="uploadAndInsert" />
     </div>
+    <p v-if="uploadError" role="alert" class="p-2 text-sm text-red-600">{{ uploadError }}</p>
     <EditorContent :editor="editor" class="editor bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 w-full" />
   </div>
   
@@ -27,6 +28,7 @@ const props = defineProps<Props>();
 const emit = defineEmits<{ 'update:modelValue': [val: string] }>();
 
 const fileInput = ref<HTMLInputElement | null>(null);
+const uploadError = ref('');
 
 const editor = new Editor({
   extensions: [StarterKit, Image],
@@ -59,10 +61,13 @@ async function uploadAndInsert(e: Event) {
   const target = e.target as HTMLInputElement;
   const file = target.files?.[0];
   if (!file) return;
+  uploadError.value = '';
   try {
     const url = await uploadImageToTaskitBucket(file);
     (editor as any).chain().focus().setImage({ src: url }).run();
-  } catch {} finally {
+  } catch {
+    uploadError.value = 'Unable to upload image. Please try again.';
+  } finally {
     if (fileInput.value) fileInput.value.value = '';
   }
 }
