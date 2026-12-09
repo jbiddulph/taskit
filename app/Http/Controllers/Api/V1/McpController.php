@@ -8,7 +8,7 @@ use App\Models\Project;
 use App\Models\User;
 use App\Models\Todo;
 use App\Models\OperationalObject;
-use App\Support\TodoTypes;
+use App\Support\Industries;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -57,7 +57,7 @@ class McpController
             return $reply([
                 'protocolVersion' => in_array($params['protocolVersion'] ?? null, $supportedVersions, true) ? $params['protocolVersion'] : '2025-06-18',
                 'capabilities' => ['tools' => (object) []],
-                'serverInfo' => ['name' => 'ZapTask', 'version' => '0.2.0'],
+                'serverInfo' => ['name' => 'ZapTask', 'version' => '0.3.0'],
             ]);
         }
         if ($message['method'] === 'ping') {
@@ -103,17 +103,25 @@ class McpController
             return $reply($this->toolResult($task ? $this->taskDetails($task) : 'Task unavailable.', ! $task));
         }
         if ($name === 'list_task_types') {
-            return $reply($this->toolResult(['items' => TodoTypes::all()]));
+            return $reply($this->toolResult(['items' => $this->taskTypes($companyId)]));
         }
         if ($name === 'list_priorities') {
             return $reply($this->toolResult(['items' => ['Low', 'Medium', 'High', 'Critical']]));
+        }
+        if ($name === 'list_tags') {
+            $rows = $this->tasks($companyId)->whereNotNull('tags')->orderBy('id')->paginate(20, ['id', 'tags'], 'page', (int) ($args['page'] ?? 1));
+            $tags = collect($rows->items())->flatMap(fn (Todo $task) => $task->tags ?? [])->unique()->values();
+            return $reply($this->toolResult(['items' => $tags->all(), 'page' => $rows->currentPage(), 'has_more' => $rows->hasMorePages()]));
         }
         if ($name === 'list_users' || $name === 'list_locations') {
             $query = $name === 'list_users'
                 ? User::query()->where('company_id', $companyId)
                 : OperationalObject::query()->where('company_id', $companyId)->where('is_active', true);
-            $rows = $query->orderBy('id')->paginate(20, ['id', 'name'], 'page', (int) ($args['page'] ?? 1));
-            return $reply($this->toolResult(['items' => $rows->items(), 'page' => $rows->currentPage(), 'has_more' => $rows->hasMorePages()]));
+            $rows = $query->orderBy('id')->paginate(20, ['*'], 'page', (int) ($args['page'] ?? 1));
+            $items = collect($rows->items())->map(fn ($row) => $name === 'list_users'
+                ? ['id' => $row->id, 'name' => $row->name]
+                : ['id' => $row->id, 'name' => $row->name, 'address' => $row->full_address]);
+            return $reply($this->toolResult(['items' => $items->all(), 'page' => $rows->currentPage(), 'has_more' => $rows->hasMorePages()]));
         }
 
         $query = $this->projects($companyId);
@@ -154,6 +162,11 @@ class McpController
             ->whereIn('project_id', $this->projects($companyId)->select('id'));
     }
 
+    private function taskTypes(int $companyId): array
+    {
+        return array_values(array_diff(Industries::typesFor(Company::find($companyId)?->industry), ['Other']));
+    }
+
     private function taskDetails(Todo $task): array
     {
         return Arr::only($task->toArray(), array_merge(self::TASK_FIELDS, ['description', 'type', 'assignee', 'tags', 'operational_object_id', 'location_name', 'location_address']));
@@ -171,6 +184,10 @@ class McpController
             }
 
             if (isset($args['project_id']) && ! $this->projects($companyId)->where('is_active', true)->lockForUpdate()->find($args['project_id'])) {
+                return null;
+            }
+            if (isset($args['asset_id']) && (! Company::find($companyId)?->canAccessSites()
+                || ! OperationalObject::query()->where('company_id', $companyId)->where('is_active', true)->find($args['asset_id']))) {
                 return null;
             }
             $payload = Arr::except($args, ['task_id', 'assignee_id', 'tags']);
@@ -261,12 +278,14 @@ class McpController
             ], ['page' => 'sometimes|integer|min:1|max:10000']);
         }
         if (in_array('tasks.write', $scopes, true)) {
+            $companyId = (int) $request->attributes->get('platform_company_id');
+            $types = $this->taskTypes($companyId);
             $statusRule = 'sometimes|in:'.implode(',', $status['enum']);
             $nullableId = ['type' => ['integer', 'null'], 'minimum' => 1];
             $nullableText = ['type' => ['string', 'null']];
             $fields = [
                 'description' => $nullableText + ['description' => 'Task notes'],
-                'type' => ['type' => 'string', 'enum' => TodoTypes::all()],
+                'type' => ['type' => 'string', 'enum' => $types],
                 'priority' => ['type' => 'string', 'enum' => ['Low', 'Medium', 'High', 'Critical']],
                 'assignee_id' => $nullableId,
                 'due_date' => $nullableText + ['format' => 'date'],
@@ -276,7 +295,7 @@ class McpController
             ];
             $fieldRules = [
                 'description' => 'sometimes|nullable|string|max:20000',
-                'type' => TodoTypes::requiredValidationRule(),
+                'type' => ['sometimes', 'required', \Illuminate\Validation\Rule::in($types)],
                 'priority' => 'sometimes|in:Low,Medium,High,Critical',
                 'assignee_id' => 'sometimes|nullable|integer|min:1',
                 'due_date' => 'sometimes|nullable|date_format:Y-m-d',
@@ -284,10 +303,12 @@ class McpController
                 'asset_id' => 'sometimes|nullable|integer|min:1',
                 'location_address' => 'sometimes|nullable|string|max:500',
             ];
-            $fieldRules['type'] = 'sometimes|'.TodoTypes::requiredValidationRule();
             $tools['get_task'] = $this->tool('get_task', 'Read all task fields before editing.', ['task_id' => $id], ['task_id' => 'required|integer|min:1'], ['task_id']);
-            foreach (['list_users', 'list_locations'] as $lookup) {
+            foreach (['list_users', 'list_tags'] as $lookup) {
                 $tools[$lookup] = $this->tool($lookup, 'List company dropdown options for task editing.', ['page' => $page], ['page' => 'sometimes|integer|min:1|max:10000']);
+            }
+            if (Company::find($companyId)?->canAccessSites()) {
+                $tools['list_locations'] = $this->tool('list_locations', 'List active company locations and addresses.', ['page' => $page], ['page' => 'sometimes|integer|min:1|max:10000']);
             }
             foreach (['list_task_types', 'list_priorities'] as $lookup) {
                 $tools[$lookup] = $this->tool($lookup, 'List valid task field options.', [], []);
@@ -335,7 +356,7 @@ class McpController
             'definition' => [
                 'name' => $name, 'description' => $description,
                 'inputSchema' => [
-                    'type' => 'object', 'properties' => $properties, 'required' => $required, 'additionalProperties' => false,
+                    'type' => 'object', 'properties' => (object) $properties, 'required' => $required, 'additionalProperties' => false,
                 ],
                 'annotations' => ['readOnlyHint' => $readOnly, 'destructiveHint' => $name === 'delete_task', 'openWorldHint' => false],
             ],
