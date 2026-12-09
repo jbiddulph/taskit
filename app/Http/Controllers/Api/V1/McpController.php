@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Api\ProjectController as CompanyProjectController;
 use App\Models\Company;
+use App\Models\Activity;
+use App\Models\TodoAttachment;
 use App\Models\Project;
 use App\Models\User;
 use App\Models\Todo;
@@ -14,6 +16,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class McpController
 {
@@ -98,6 +102,11 @@ class McpController
             return $reply($this->toolResult($data ?? 'The project is unavailable or the company project limit was reached.', $data === null));
         }
 
+        if (in_array($name, ['upload_task_photo', 'replace_task_photo', 'remove_task_photo'], true)) {
+            $data = $this->writePhoto($request, $name, $args, $companyId);
+            return $reply($this->toolResult($data ?? 'Photo operation unavailable or invalid image.', $data === null));
+        }
+
         if ($name === 'get_task') {
             $task = $this->tasks($companyId)->find($args['task_id']);
             return $reply($this->toolResult($task ? $this->taskDetails($task) : 'Task unavailable.', ! $task));
@@ -169,7 +178,78 @@ class McpController
 
     private function taskDetails(Todo $task): array
     {
-        return Arr::only($task->toArray(), array_merge(self::TASK_FIELDS, ['description', 'type', 'assignee', 'tags', 'operational_object_id', 'location_name', 'location_address']));
+        return Arr::only($task->toArray(), array_merge(self::TASK_FIELDS, ['description', 'type', 'assignee', 'tags', 'operational_object_id', 'location_name', 'location_address']))
+            + ['photos' => $task->attachments()->where('mime_type', 'like', 'image/%')->get()->map(fn (TodoAttachment $photo) => $this->photoDetails($photo))->all()];
+    }
+
+    private function photoDetails(TodoAttachment $photo): array
+    {
+        return Arr::only($photo->toArray(), ['id', 'original_filename', 'mime_type', 'file_size']);
+    }
+
+    private function writePhoto(Request $request, string $name, array $args, int $companyId): ?array
+    {
+        $user = $request->attributes->get('platform_user');
+        if (! $user instanceof User || (int) $user->company_id !== $companyId) {
+            return null;
+        }
+        $disk = Storage::disk('private');
+        $newPath = null;
+        try {
+            return DB::transaction(function () use ($name, $args, $companyId, $user, $disk, &$newPath) {
+                // Match the existing dashboard attachment ownership rules.
+                $task = $this->tasks($companyId)->where('user_id', $user->id)->lockForUpdate()->find($args['task_id']);
+                if (! $task) {
+                    return null;
+                }
+                $photo = null;
+                if ($name !== 'upload_task_photo') {
+                    $photo = $task->attachments()->where('user_id', $user->id)->where('mime_type', 'like', 'image/%')->lockForUpdate()->find($args['photo_id']);
+                    if (! $photo) {
+                        return null;
+                    }
+                }
+                $oldPath = $photo?->file_path;
+                if ($name === 'remove_task_photo') {
+                    $photo->delete();
+                    Activity::createTodoActivity($task, $user, 'attachment_deleted', ['attachment_id' => $photo->id]);
+                    DB::afterCommit(fn () => $disk->delete($oldPath));
+                    return ['id' => $photo->id, 'deleted' => true];
+                }
+                $bytes = base64_decode($args['image_base64'], true);
+                if ($bytes === false || strlen($bytes) > 2 * 1024 * 1024) {
+                    return null;
+                }
+                $image = @getimagesizefromstring($bytes);
+                $mime = $image['mime'] ?? '';
+                $extensions = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+                if (! isset($extensions[$mime]) || $image[0] > 8000 || $image[1] > 8000 || $image[0] * $image[1] > 25000000
+                    || (new \\finfo(FILEINFO_MIME_TYPE))->buffer($bytes) !== $mime) {
+                    return null;
+                }
+                $filename = Str::uuid().'.'.$extensions[$mime];
+                $path = 'todo-attachments/'.$filename;
+                if (! $disk->put($path, $bytes)) {
+                    return null;
+                }
+                $newPath = $path;
+                $original = preg_replace('/[^A-Za-z0-9_-]/', '_', pathinfo($args['filename'], PATHINFO_FILENAME)).'.'.$extensions[$mime];
+                if ($photo) {
+                    $photo->update(['filename' => $filename, 'original_filename' => $original, 'mime_type' => $mime, 'file_path' => $path, 'file_size' => strlen($bytes)]);
+                    DB::afterCommit(fn () => $disk->delete($oldPath));
+                } else {
+                    $photo = $task->addAttachment($path, $original, $mime, strlen($bytes), $user);
+                }
+                Activity::createTodoActivity($task, $user, $oldPath ? 'todo_updated' : 'attachment_uploaded', ['attachment_id' => $photo->id]);
+                return $this->photoDetails($photo);
+            });
+        } catch (\\Throwable $e) {
+            if ($newPath && ! TodoAttachment::query()->where('file_path', $newPath)->exists()) {
+                $disk->delete($newPath);
+            }
+            report($e);
+            return null;
+        }
     }
 
     private function writeTask(Request $request, string $name, array $args, int $companyId): ?array
@@ -313,6 +393,18 @@ class McpController
             foreach (['list_task_types', 'list_priorities'] as $lookup) {
                 $tools[$lookup] = $this->tool($lookup, 'List valid task field options.', [], []);
             }
+            if (config('mcp.photo_uploads_enabled')) {
+                $photoFields = [
+                    'filename' => ['type' => 'string', 'maxLength' => 120],
+                    'image_base64' => ['type' => 'string', 'maxLength' => 2796204, 'description' => 'Actual base64 JPEG, PNG or WebP bytes, at most 2 MiB. Never invent file contents.'],
+                ];
+                $photoRules = ['filename' => 'required|string|max:120', 'image_base64' => 'required|string|max:2796204'];
+                $taskRule = ['task_id' => 'required|integer|min:1'];
+                $photoIdRule = ['photo_id' => 'required|integer|min:1'];
+                $tools['upload_task_photo'] = $this->tool('upload_task_photo', 'Attach a supplied image to your task.', ['task_id' => $id] + $photoFields, $taskRule + $photoRules, ['task_id', 'filename', 'image_base64']);
+                $tools['replace_task_photo'] = $this->tool('replace_task_photo', 'Replace an existing photo you own after confirmation.', ['task_id' => $id, 'photo_id' => $id] + $photoFields, $taskRule + $photoIdRule + $photoRules, ['task_id', 'photo_id', 'filename', 'image_base64']);
+                $tools['remove_task_photo'] = $this->tool('remove_task_photo', 'Remove a photo you own after confirmation.', ['task_id' => $id, 'photo_id' => $id], $taskRule + $photoIdRule, ['task_id', 'photo_id']);
+            }
             $tools['create_task'] = $this->tool('create_task', 'Create a task in a visible company project.', [
                 'project_id' => $id, 'title' => $title, 'status' => $status,
             ] + $fields, ['project_id' => 'required|integer|min:1', 'title' => 'required|string|max:255', 'status' => $statusRule] + $fieldRules, ['project_id', 'title']);
@@ -358,7 +450,7 @@ class McpController
                 'inputSchema' => [
                     'type' => 'object', 'properties' => (object) $properties, 'required' => $required, 'additionalProperties' => false,
                 ],
-                'annotations' => ['readOnlyHint' => $readOnly, 'destructiveHint' => $name === 'delete_task', 'openWorldHint' => false],
+                'annotations' => ['readOnlyHint' => $readOnly, 'destructiveHint' => in_array($name, ['delete_task', 'replace_task_photo', 'remove_task_photo'], true), 'openWorldHint' => false],
             ],
             'rules' => $rules,
         ];
