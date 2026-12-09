@@ -79,8 +79,7 @@
             "@php artisan test"
         ],
         "compile": [
-            "npm ci --include=dev",
-            "npm run build"
+            "export PATH=\"$PWD/.heroku/node/bin:$PATH\"; command -v node && command -v npm && node --version && npm --version && npm ci --include=dev && npm run build"
         ]
     },
     "extra": {
