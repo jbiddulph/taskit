@@ -154,6 +154,16 @@ class Todo extends Model
 
     protected static function booted(): void
     {
+        static::deleting(function (Todo $todo): void {
+            // Delete individually before foreign-key cascades can bypass model events.
+            foreach ($todo->subtasks()->get() as $child) {
+                $child->delete();
+            }
+            foreach ($todo->attachments()->get() as $attachment) {
+                $attachment->delete();
+            }
+        });
+
         static::saving(function (Todo $todo): void {
             if ($todo->company_id) {
                 return;
