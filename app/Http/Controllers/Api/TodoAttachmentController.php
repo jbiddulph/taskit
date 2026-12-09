@@ -10,7 +10,8 @@ use App\Services\TodoWebSocketService;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Storage;
+use App\Services\TaskAttachmentStorage;
+use App\Jobs\DeleteTaskAttachmentObject;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 
@@ -30,7 +31,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id) {
+        if (! $this->ownsTask($todo, $user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -52,7 +53,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id) {
+        if (! $this->ownsTask($todo, $user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -76,13 +77,22 @@ class TodoAttachmentController extends Controller
         $fileSize = $file->getSize();
         
         // Generate unique filename
-        $filename = Str::uuid() . '.' . $file->getClientOriginalExtension();
+        $filename = Str::uuid() . '.' . ($file->guessExtension() ?: 'bin');
         
         // Store file in private storage
-        $filePath = $file->storeAs('todo-attachments', $filename, 'private');
+        $storage = app(TaskAttachmentStorage::class);
+        $filePath = config('mcp.photo_uploads_enabled') ? $storage->path($todo, $filename) : 'todo-attachments/'.$filename;
+        if (! $storage->put($filePath, $file->getContent(), $mimeType)) {
+            return response()->json(['success' => false, 'message' => 'Storage upload failed'], 503);
+        }
         
         // Create attachment record
-        $attachment = $todo->addAttachment($filePath, $originalFilename, $mimeType, $fileSize, $user);
+        try {
+            $attachment = $todo->addAttachment($filePath, $originalFilename, $mimeType, $fileSize, $user);
+        } catch (\Throwable $e) {
+            DeleteTaskAttachmentObject::dispatch($filePath);
+            throw $e;
+        }
         $attachment->load('user');
 
         // Send real-time notification
@@ -116,7 +126,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id || $attachment->todo_id !== $todo->id) {
+        if (! $this->ownsTask($todo, $user) || $attachment->todo_id !== $todo->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -138,21 +148,21 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id || $attachment->todo_id !== $todo->id) {
+        if (! $this->ownsTask($todo, $user) || $attachment->todo_id !== $todo->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
             ], 403);
         }
 
-        if (!Storage::disk('private')->exists($attachment->file_path)) {
+        if (!app(TaskAttachmentStorage::class)->exists($attachment->file_path)) {
             return response()->json([
                 'success' => false,
                 'message' => 'File not found'
             ], 404);
         }
 
-        return Storage::disk('private')->download(
+        return app(TaskAttachmentStorage::class)->download(
             $attachment->file_path,
             $attachment->original_filename
         );
@@ -165,7 +175,7 @@ class TodoAttachmentController extends Controller
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id || $attachment->todo_id !== $todo->id) {
+        if (! $this->ownsTask($todo, $user) || $attachment->todo_id !== $todo->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
@@ -179,10 +189,6 @@ class TodoAttachmentController extends Controller
             ], 403);
         }
 
-        // Delete file from storage
-        if (Storage::disk('private')->exists($attachment->file_path)) {
-            Storage::disk('private')->delete($attachment->file_path);
-        }
 
         $todoTitle = $attachment->todo->title;
         $todoId = $attachment->todo_id;
@@ -218,35 +224,43 @@ class TodoAttachmentController extends Controller
     /**
      * Get attachment preview (for images)
      */
-    public function preview(Todo $todo, TodoAttachment $attachment): JsonResponse
+    public function preview(Todo $todo, TodoAttachment $attachment): \Symfony\Component\HttpFoundation\Response
     {
         $user = Auth::user();
         
-        if ($todo->user_id !== $user->id || $attachment->todo_id !== $todo->id) {
+        if (! $this->ownsTask($todo, $user) || $attachment->todo_id !== $todo->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized'
             ], 403);
         }
 
-        if (!$attachment->is_image) {
+        if (! in_array($attachment->mime_type, ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], true)) {
             return response()->json([
                 'success' => false,
                 'message' => 'File is not an image'
             ], 400);
         }
 
-        if (!Storage::disk('private')->exists($attachment->file_path)) {
+        if (!app(TaskAttachmentStorage::class)->exists($attachment->file_path)) {
             return response()->json([
                 'success' => false,
                 'message' => 'File not found'
             ], 404);
         }
 
-        $file = Storage::disk('private')->get($attachment->file_path);
+        $file = app(TaskAttachmentStorage::class)->get($attachment->file_path);
         
         return response($file)
             ->header('Content-Type', $attachment->mime_type)
-            ->header('Content-Disposition', 'inline; filename="' . $attachment->original_filename . '"');
+            ->header('Content-Disposition', 'inline')
+            ->header('X-Content-Type-Options', 'nosniff')
+            ->header('Cache-Control', 'private, no-store');
+    }
+    private function ownsTask(Todo $todo, \App\Models\User $user): bool
+    {
+        return (int) $todo->user_id === (int) $user->id
+            && ($todo->company_id === null || (int) $todo->company_id === (int) $user->company_id)
+            && $todo->project()->where(fn ($query) => $query->whereNull('company_id')->orWhere('company_id', $user->company_id))->exists();
     }
 }

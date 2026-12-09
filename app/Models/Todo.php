@@ -83,6 +83,11 @@ class Todo extends Model
         'updated_at',
     ];
 
+    public function getDescriptionAttribute($value): ?string
+    {
+        return \App\Services\TaskInlineImageStorage::rewrite($value);
+    }
+
     // Relationships
     public function user(): BelongsTo
     {
@@ -154,17 +159,46 @@ class Todo extends Model
 
     protected static function booted(): void
     {
-        static::saving(function (Todo $todo): void {
-            if ($todo->company_id) {
-                return;
+        static::deleting(function (Todo $todo): void {
+            // Delete individually before foreign-key cascades can bypass model events.
+            foreach ($todo->subtasks()->get() as $child) {
+                $child->delete();
             }
+            foreach ($todo->attachments()->get() as $attachment) {
+                $attachment->delete();
+            }
+        });
 
-            if ($todo->project_id) {
+        static::deleted(function (Todo $todo): void {
+            $companyId = (int) ($todo->company_id ?: $todo->user?->company_id);
+            foreach (\App\Services\TaskInlineImageStorage::paths($todo->getRawOriginal('description')) as $path) {
+                \App\Jobs\DeleteTaskInlineImage::dispatch($path, $companyId)->afterCommit();
+            }
+        });
+
+        static::updated(function (Todo $todo): void {
+            if ($todo->wasChanged('description')) {
+                $companyId = (int) ($todo->company_id ?: $todo->user?->company_id);
+                $removed = array_diff(
+                    \App\Services\TaskInlineImageStorage::paths($todo->getRawOriginal('description')),
+                    \App\Services\TaskInlineImageStorage::paths($todo->getAttributes()['description'] ?? null)
+                );
+                foreach ($removed as $path) {
+                    \App\Jobs\DeleteTaskInlineImage::dispatch($path, $companyId)->afterCommit();
+                }
+            }
+        });
+
+        static::saving(function (Todo $todo): void {
+            if (! $todo->company_id && $todo->project_id) {
                 $todo->company_id = Project::query()->whereKey($todo->project_id)->value('company_id');
             }
 
             if (! $todo->company_id && $todo->user_id) {
                 $todo->company_id = User::query()->whereKey($todo->user_id)->value('company_id');
+            }
+            if ($todo->isDirty('description')) {
+                app(\App\Services\TaskInlineImageStorage::class)->validateReferences($todo);
             }
         });
     }

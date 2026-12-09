@@ -1454,7 +1454,7 @@ class TodoController extends Controller
         ]);
 
         // Delete all todos
-        Todo::whereIn('id', $todoIds)->delete();
+        Todo::whereIn('id', $todoIds)->eachById(fn (Todo $todo) => $todo->delete());
 
         // Invalidate caches
         CacheService::invalidateUserCaches($user->id);

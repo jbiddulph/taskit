@@ -42,6 +42,15 @@ class Company extends Model
         'homepage_background_attribution' => 'array',
     ];
 
+    public function getLogoUrlAttribute($value): ?string
+    {
+        if ($this->id && \App\Http\Controllers\CompanyLogoController::storedKey($this, $value)) {
+            return '/media/company-logo/'.$this->id;
+        }
+
+        return $value;
+    }
+
     protected static function boot()
     {
         parent::boot();

@@ -115,6 +115,7 @@ class McpIntegrationTest extends TestCase
             'mcp.chatgpt_client_id' => $chatgptClient->id,
             'mcp.company_id' => $company->id,
             'mcp.offer_write_scopes' => true,
+            'mcp.photo_uploads_enabled' => true,
             'passport.private_key' => $private,
             'passport.public_key' => openssl_pkey_get_details($key)['key'],
         ]);
@@ -163,12 +164,24 @@ class McpIntegrationTest extends TestCase
         $call = fn (string $name, array $arguments) => $this->rpc('tools/call', compact('name', 'arguments'));
         $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertUnauthorized();
         $this->withToken($issued['access_token']);
-        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(7, 'result.tools');
+        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(16, 'result.tools');
         $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $foreign->id, 'title' => 'Foreign']))
             ->assertJsonPath('result.isError', true);
-        $created = $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $project->id, 'title' => 'Muse task']))
+        $created = $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $project->id, 'title' => 'Muse task', 'description' => 'Original notes', 'priority' => 'High', 'assignee_id' => $user->id, 'due_date' => '2027-01-15', 'tags' => 'Maintenance, Compliance', 'location_address' => 'Test address']))
             ->assertOk()->assertJsonPath('result.isError', false);
         $task = json_decode($created->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(['Maintenance', 'Compliance'], $task['tags']);
+        $this->assertSame('Original notes', $task['description']);
+        $this->assertSame($user->name, $task['assignee']);
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'assignee_id' => $outsider->id]))
+            ->assertJsonPath('result.isError', true);
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'project_id' => $foreign->id]))
+            ->assertJsonPath('result.isError', true);
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'priority' => 'Critical', 'due_date' => null]))
+            ->assertJsonPath('result.isError', false);
+        $this->assertDatabaseHas('taskit_todos', ['id' => $task['id'], 'description' => 'Original notes', 'priority' => 'Critical', 'due_date' => null]);
+        $this->postJson('/api/v1/mcp', $call('get_task', ['task_id' => $task['id']]))
+            ->assertJsonPath('result.isError', false);
         foreach (['in-progress', 'qa-testing', 'done'] as $status) {
             $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'status' => $status]))
                 ->assertJsonPath('result.isError', false);
@@ -184,6 +197,25 @@ class McpIntegrationTest extends TestCase
         $this->postJson('/api/v1/mcp', $call('update_project', ['project_id' => $newProject['id'], 'name' => 'Renamed by Muse']))
             ->assertJsonPath('result.isError', false);
         $this->assertDatabaseHas('taskit_projects', ['id' => $newProject['id'], 'name' => 'Renamed by Muse', 'company_id' => $company->id]);
+        $child = Todo::create(['user_id' => $user->id, 'company_id' => $company->id, 'project_id' => $project->id, 'parent_task_id' => $task['id'], 'title' => 'Child', 'priority' => 'Medium', 'status' => 'todo', 'type' => 'Task']);
+        $this->postJson('/api/v1/mcp', $call('update_task', ['task_id' => $task['id'], 'project_id' => $newProject['id']]))
+            ->assertJsonPath('result.isError', false);
+        $this->assertDatabaseHas('taskit_todos', ['id' => $child->id, 'project_id' => $newProject['id']]);
+        $this->assertSame(Todo::find($task['id'])->project_group_id, $child->fresh()->project_group_id);
+        \Illuminate\Support\Facades\Storage::fake('task_attachments');
+        $image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=';
+        $photoArgs = ['task_id' => $task['id'], 'filename' => 'photo.png', 'image_base64' => $image];
+        $this->postJson('/api/v1/mcp', $call('upload_task_photo', ['image_base64' => base64_encode('not an image')] + $photoArgs))
+            ->assertJsonPath('result.isError', true);
+        $uploaded = $this->postJson('/api/v1/mcp', $call('upload_task_photo', $photoArgs))->assertJsonPath('result.isError', false);
+        $photo = json_decode($uploaded->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
+        $attachment = \App\Models\TodoAttachment::findOrFail($photo['id']);
+        \Illuminate\Support\Facades\Storage::disk('task_attachments')->assertExists(substr($attachment->file_path, strlen('supabase:')));
+        $this->postJson('/api/v1/mcp', $call('replace_task_photo', ['photo_id' => $photo['id']] + $photoArgs))
+            ->assertJsonPath('result.isError', false);
+        $this->postJson('/api/v1/mcp', $call('remove_task_photo', ['task_id' => $task['id'], 'photo_id' => $photo['id']]))
+            ->assertJsonPath('result.isError', false);
+        $this->assertDatabaseMissing('taskit_todo_attachments', ['id' => $photo['id']]);
         $this->postJson('/api/v1/mcp', $call('delete_task', ['task_id' => $task['id']]))
             ->assertJsonPath('result.isError', false);
         $this->assertNull(Todo::find($task['id']));

@@ -8,7 +8,6 @@ import { Label } from '@/components/ui/label';
 import { AlertCircle, Info, Upload, Trash2, Image } from 'lucide-vue-next';
 import AppLayout from '@/layouts/AppLayout.vue';
 import SettingsLayout from '@/layouts/settings/Layout.vue';
-import { uploadLogoToTaskitBucket } from '@/services/supabaseClient';
 import SeoHead from '@/components/SeoHead.vue';
 
 interface User {
@@ -62,17 +61,10 @@ const uploadLogo = async () => {
     uploadError.value = '';
     
     try {
-        // Upload directly to Supabase (same method as todo images)
-        const logoUrl = await uploadLogoToTaskitBucket(
-            selectedFile.value, 
-            props.company.name, 
-            props.company.code
-        );
-        
-        // Update the backend with the Supabase URL
-        router.post('/settings/company-logo/update-url', {
-            logo_url: logoUrl
+        router.post('/settings/company-logo/upload', {
+            logo: selectedFile.value
         }, {
+            forceFormData: true,
             onSuccess: () => {
                 selectedFile.value = null;
                 if (fileInput.value) {

@@ -299,7 +299,7 @@ class ProjectController extends Controller
         $todoCount = $project->todos()->count();
         
         // Delete all todos first (cascade should handle this, but being explicit)
-        $project->todos()->delete();
+        $project->todos()->whereNull('parent_task_id')->eachById(fn ($todo) => $todo->delete());
         
         // Then delete the project
         $project->delete();

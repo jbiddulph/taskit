@@ -1070,7 +1070,6 @@ import { projectGroupApi, type ProjectGroup } from '@/services/projectGroupApi';
 import { todoListFiltersForProject } from '@/lib/todoBoardFilters';
 import { todoHasLocation } from '@/services/mapboxApi';
 import { realtimeService } from '@/services/realtimeService';
-import { deleteImagesInHtml } from '@/services/supabaseClient';
 import { useAnalytics } from '../composables/useAnalytics';
 import { useKeyboardShortcuts } from '../composables/useKeyboardShortcuts';
 import { useBulkOperations } from '../composables/useBulkOperations';
@@ -1958,7 +1957,7 @@ const deleteTodo = async (id: number | string) => {
     
     // Attempt to cleanup images from Supabase storage
     if (todo.description) {
-      deleteImagesInHtml(todo.description).catch(() => {});
+      // Task image cleanup is performed centrally by Laravel.
     }
     
     // Dispatch event to refresh sidebar project stats
