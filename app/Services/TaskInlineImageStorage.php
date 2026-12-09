@@ -90,6 +90,31 @@ class TaskInlineImageStorage
         return $found;
     }
 
+    public function validateReferences(Todo $todo): void
+    {
+        $companyId = (int) ($todo->company_id ?: $todo->user?->company_id);
+        $new = array_diff(self::paths($todo->getAttributes()['description'] ?? null), self::paths($todo->getRawOriginal('description')));
+        foreach ($new as $path) {
+            if (str_starts_with($path, $companyId.'/inline/') && $companyId > 0) {
+                continue;
+            }
+            if (str_starts_with($path, 'legacy/')) {
+                $owned = false;
+                foreach ($this->references($path) as $reference) {
+                    if ((int) ($reference->company_id ?: $reference->user?->company_id) !== $companyId) {
+                        $owned = false;
+                        break;
+                    }
+                    $owned = true;
+                }
+                if ($owned && $companyId > 0) {
+                    continue;
+                }
+            }
+            throw \Illuminate\Validation\ValidationException::withMessages(['description' => 'Image does not belong to this company.']);
+        }
+    }
+
     private function references(string $path): iterable
     {
         // The filename is restricted to safe characters; verify exact parsed references.
