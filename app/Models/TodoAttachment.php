@@ -28,6 +28,15 @@ class TodoAttachment extends Model
         'updated_at' => 'datetime',
     ];
 
+    protected static function booted(): void
+    {
+        static::deleted(function (TodoAttachment $attachment): void {
+            if ($attachment->file_path) {
+                \App\Jobs\DeleteTaskAttachmentObject::dispatch($attachment->file_path)->afterCommit();
+            }
+        });
+    }
+
     // Relationships
     public function todo(): BelongsTo
     {
