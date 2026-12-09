@@ -214,7 +214,6 @@ class McpController
                 if ($name === 'remove_task_photo') {
                     $photo->delete();
                     Activity::createTodoActivity($task, $user, 'attachment_deleted', ['attachment_id' => $photo->id]);
-                    DeleteTaskAttachmentObject::dispatch($oldPath)->afterCommit();
                     return ['id' => $photo->id, 'deleted' => true];
                 }
                 $bytes = base64_decode($args['image_base64'], true);
