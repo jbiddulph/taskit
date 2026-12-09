@@ -190,16 +190,15 @@ class Todo extends Model
         });
 
         static::saving(function (Todo $todo): void {
-            if ($todo->company_id) {
-                return;
-            }
-
-            if ($todo->project_id) {
+            if (! $todo->company_id && $todo->project_id) {
                 $todo->company_id = Project::query()->whereKey($todo->project_id)->value('company_id');
             }
 
             if (! $todo->company_id && $todo->user_id) {
                 $todo->company_id = User::query()->whereKey($todo->user_id)->value('company_id');
+            }
+            if ($todo->isDirty('description')) {
+                app(\App\Services\TaskInlineImageStorage::class)->validateReferences($todo);
             }
         });
     }
