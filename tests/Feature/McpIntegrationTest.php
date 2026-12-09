@@ -163,7 +163,7 @@ class McpIntegrationTest extends TestCase
         $call = fn (string $name, array $arguments) => $this->rpc('tools/call', compact('name', 'arguments'));
         $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertUnauthorized();
         $this->withToken($issued['access_token']);
-        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(12, 'result.tools');
+        $this->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertOk()->assertJsonCount(13, 'result.tools');
         $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $foreign->id, 'title' => 'Foreign']))
             ->assertJsonPath('result.isError', true);
         $created = $this->postJson('/api/v1/mcp', $call('create_task', ['project_id' => $project->id, 'title' => 'Muse task', 'description' => 'Original notes', 'priority' => 'High', 'assignee_id' => $user->id, 'due_date' => '2027-01-15', 'tags' => 'Maintenance, Compliance', 'location_address' => 'Test address']))
