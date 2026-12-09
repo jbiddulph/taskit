@@ -22,7 +22,7 @@ class AuthenticateMcp
         if (McpOAuthController::enabled() && $bearer) {
             $oauthUser = Auth::guard('mcp_oauth')->user();
             $token = $oauthUser?->currentAccessToken();
-            if ($token instanceof AccessToken && $token->oauth_client_id === (string) config('mcp.client_id')) {
+            if ($token instanceof AccessToken && McpOAuthController::acceptsClient($token->oauth_client_id)) {
                 $user = User::find($oauthUser->getAuthIdentifier());
                 if (! McpOAuthController::canConnect($user) || ! $user->company?->userCanAccess($user)) {
                     return response()->json(['message' => 'Company access is required.'], 403);

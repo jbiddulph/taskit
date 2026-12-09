@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Laravel\Passport\ClientRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class McpIntegrationTest extends TestCase
@@ -88,7 +89,13 @@ class McpIntegrationTest extends TestCase
         $this->postJson('/api/v1/mcp', ['jsonrpc' => '2.0', 'method' => 'notifications/initialized'])->assertStatus(202);
     }
 
-    public function test_oauth_pkce_refresh_write_and_disconnect(): void
+    public static function oauthClients(): array
+    {
+        return ['Muse' => [false], 'ChatGPT' => [true]];
+    }
+
+    #[DataProvider('oauthClients')]
+    public function test_oauth_pkce_refresh_write_and_disconnect(bool $chatgpt): void
     {
         [$company, $user, $project] = $this->fixture('MCPO');
         [, $outsider, $foreign] = $this->fixture('MCPF');
@@ -98,10 +105,14 @@ class McpIntegrationTest extends TestCase
         $client = app(ClientRepository::class)->createAuthorizationCodeGrantClient(
             'Muse', ['https://client.example/callback'], confidential: false
         );
+        $chatgptClient = app(ClientRepository::class)->createAuthorizationCodeGrantClient(
+            'ChatGPT', ['https://chatgpt.example/callback'], confidential: false
+        );
         $key = openssl_pkey_new(['private_key_bits' => 2048]);
         openssl_pkey_export($key, $private);
         config([
             'mcp.client_id' => $client->id,
+            'mcp.chatgpt_client_id' => $chatgptClient->id,
             'mcp.company_id' => $company->id,
             'mcp.offer_write_scopes' => true,
             'passport.private_key' => $private,
@@ -115,14 +126,15 @@ class McpIntegrationTest extends TestCase
         $this->getJson('/.well-known/oauth-protected-resource/api/v1/mcp')
             ->assertOk()->assertJsonPath('bearer_methods_supported', ['header']);
 
+        $client = $chatgpt ? $chatgptClient : $client;
         $verifier = str_repeat('a', 64);
         $query = [
             'response_type' => 'code',
             'client_id' => $client->id,
-            'redirect_uri' => 'https://client.example/callback',
+            'redirect_uri' => $chatgpt ? 'https://chatgpt.example/callback' : 'https://client.example/callback',
             'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
             'code_challenge_method' => 'S256',
-            'scope' => 'projects.read tasks.read',
+            'scope' => $chatgpt ? 'projects.read tasks.read tasks.write tasks.delete projects.write' : 'projects.read tasks.read',
             'state' => 'muse-state',
         ];
 
@@ -131,7 +143,7 @@ class McpIntegrationTest extends TestCase
         $this->actingAs($user)->get('/settings/platform/muse')->assertOk()->assertSee('/api/v1/mcp');
         $this->get('/oauth/authorize?'.http_build_query(['code_challenge_method' => 'plain'] + $query))
             ->assertBadRequest();
-        $this->get('/oauth/authorize?'.http_build_query($query))->assertOk()->assertSee('Muse')->assertSee('Create and update tasks')->assertSee('Delete tasks')->assertSee('Create and update projects');
+        $this->get('/oauth/authorize?'.http_build_query($query))->assertOk()->assertSee($client->name)->assertSee('Create and update tasks')->assertSee('Delete tasks')->assertSee('Create and update projects');
         $redirect = $this->post('/oauth/authorize', ['auth_token' => session('authToken')])->assertRedirect();
         parse_str(parse_url($redirect->headers->get('Location'), PHP_URL_QUERY), $callback);
         $this->assertSame('muse-state', $callback['state']);
@@ -190,7 +202,7 @@ class McpIntegrationTest extends TestCase
             ->assertJsonPath('error.code', -32602);
         $this->flushHeaders();
         $this->post('/oauth/token', $refresh)->assertStatus(400);
-        $this->delete('/settings/platform/muse')->assertRedirect();
+        $this->delete('/settings/platform/muse', ['connector' => $chatgpt ? 'chatgpt' : 'muse'])->assertRedirect();
         Auth::forgetGuards();
         $this->withToken($rotated['access_token'])->postJson('/api/v1/mcp', $this->rpc('tools/list'))->assertUnauthorized();
         $this->flushHeaders()->post('/oauth/token', ['refresh_token' => $rotated['refresh_token']] + $refresh)->assertStatus(400);
